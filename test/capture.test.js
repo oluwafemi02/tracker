@@ -43,6 +43,13 @@ test('names: the short form matches, a shared surname does not', () => {
   assert.ok(sameName('ADA BELLO', 'Ada Okafor Bello'));
   assert.ok(!sameName('TOMAS BELLO', 'Ada Okafor Bello'));
   assert.ok(!sameName('Bello', 'Ada Okafor Bello'));
+  // Misread screen text: a letter or two off, or words run together.
+  assert.ok(sameName('ADA OKAFDR BELLO', 'Ada Okafor Bello'));
+  assert.ok(sameName('Oluwasegun Adeyemi', 'OIuwasegum Adeyemi'));
+  assert.ok(sameName('AdaPOkafar Bello', 'Ada Okafor Bello'));
+  assert.ok(sameName('OfuwasegunPAdeyeml Okonkwo', 'Oluwasegun Adeyemi Okonkwo'), 'three letters misread and two words run together');
+  assert.ok(!sameName('Tomas Bello', 'Ada Bello'));
+  assert.ok(!sameName('Chiamaka Okonkwo', 'Oluwasegun Adeyemi Okonkwo'));
 });
 
 const ctx = (extra = {}) => {
@@ -84,6 +91,19 @@ test('money in from someone else is left out, but pairs later if it was yours', 
   assert.equal(r2.counts.moved, 1, 'the out pairs with the incoming seen earlier');
   assert.deepEqual([r2.moves[0].from, r2.moves[0].to], ['rev', 'swed']);
   assert.ok(r2.log.filter((l) => l.status === 'own').length === 2);
+});
+
+test('money arriving later turns a transfer still to check into a move', () => {
+  const r = capturesToItems([item('Transfer sent\nnow\nYou sent €2 to AdaPOkafar Bello. It will arrive in seconds', '2026-12-06T14:44:00Z')], ctx());
+  assert.equal(r.expenses.length, 1, 'alone it looks like spending');
+  const r2 = capturesToItems([item('Notification from Swedbank\n2m ago\n2 EUR received from Ada Okafor\nBello.', '2026-12-06T14:47:00Z', 'i2')], ctx({ log: r.log, expenses: r.expenses.map((e) => ({ ...e })) }));
+  assert.deepEqual(r2.removeExpenses, [r.expenses[0].id]);
+  assert.equal(r2.counts.moved, 1);
+  assert.deepEqual([r2.moves[0].from, r2.moves[0].to, r2.moves[0].amount], ['rev', 'swed', 2]);
+  // Once confirmed as spending, it stays spending.
+  const r3 = capturesToItems([item('Notification from Swedbank\n2m ago\n2 EUR received from Ada Okafor\nBello.', '2026-12-06T14:47:00Z', 'i3')], ctx({ log: r.log, expenses: r.expenses.map((e) => ({ ...e, needsReview: false })) }));
+  assert.deepEqual(r3.removeExpenses, []);
+  assert.equal(r3.counts.incoming, 1);
 });
 
 test('card payments: category from the shop, Apple Pay twins skipped, empty screenshots counted', () => {

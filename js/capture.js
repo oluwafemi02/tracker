@@ -128,11 +128,32 @@ export const nameKey = (s) => String(s || '').toLowerCase().normalize('NFD').rep
 
 // "ADA BELLO" is the same person as "Ada Okafor Bello": every word of
 // the shorter name is in the longer one (and at least two words, so a shared surname alone never matches).
+// Screen text is sometimes misread ("Okafor" as "Okafdr"), so words may differ by a
+// letter or two, and words run together are compared without spaces.
 export function sameName(a, b) {
   const x = nameKey(a).split(' ').filter(Boolean), y = nameKey(b).split(' ').filter(Boolean);
   if (!x.length || !y.length) return false;
   const [short, long] = x.length <= y.length ? [x, y] : [y, x];
-  return (short.length >= 2 || long.length === 1) && short.every((w) => long.includes(w));
+  if ((short.length >= 2 || long.length === 1) && short.every((w) => long.some((v) => closeWord(w, v)))) return true;
+  const cx = x.join(''), cy = y.join('');
+  const max = Math.max(cx.length, cy.length);
+  return max >= 8 && Math.abs(cx.length - cy.length) <= 2 && editDistance(cx, cy) <= Math.floor(max * 0.15);
+}
+
+function closeWord(a, b) {
+  if (a === b) return true;
+  const n = Math.max(a.length, b.length);
+  return editDistance(a, b) <= (n >= 6 ? 2 : n >= 4 ? 1 : 0);
+}
+
+export function editDistance(a, b) {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = row;
+  }
+  return prev[b.length];
 }
 
 export const isOwnName = (name, ownNames = []) => ownNames.some((n) => sameName(n, name));
@@ -157,7 +178,7 @@ const pairs = (out, inn) => out.amount === inn.amount && out.currency === inn.cu
  */
 export function capturesToItems(items, ctx) {
   const { main = 'EUR', rules = {}, ownNames = [], log = [], expenses = [], moves = [], rate = () => null, uid, accountForBank = () => null } = ctx;
-  const out = { expenses: [], moves: [], movesUpdated: [], log: [], ownNames: [], transfersDone: [], counts: { payments: 0, cards: 0, moved: 0, incoming: 0, duplicates: 0, unread: 0 } };
+  const out = { expenses: [], removeExpenses: [], moves: [], movesUpdated: [], log: [], ownNames: [], transfersDone: [], counts: { payments: 0, cards: 0, moved: 0, incoming: 0, duplicates: 0, unread: 0 } };
   const own = [...ownNames];
   const learnOwn = (n) => { if (n && !isOwnName(n, own)) { own.push(n); out.ownNames.push(n); } };
   const allMoves = moves.map((mv) => ({ ...mv }));
@@ -195,7 +216,9 @@ export function capturesToItems(items, ctx) {
       }
 
       // Between your own accounts: a known name of yours, or the other half of a pair.
-      const partnerLog = [...prior, ...added].find((l) => l !== entry && l.kind === (e.kind === 'out' ? 'in' : 'out') && ['incoming', 'own', ''].includes(l.status) && pairs(e.kind === 'out' ? e : l, e.kind === 'out' ? l : e) && (l.status !== 'own' || allMoves.some((mv) => mv.id === l.ref && !(e.kind === 'out' ? mv.from : mv.to))));
+      // A transfer out still waiting to be checked can also pair with money arriving later.
+      const unconfirmed = (l) => l.status === 'logged' && l.kind === 'out' && e.kind === 'in' && expenses.some((x) => x.id === l.ref && x.needsReview && x.source === 'transfer');
+      const partnerLog = [...prior, ...added].find((l) => l !== entry && l.kind === (e.kind === 'out' ? 'in' : 'out') && (['incoming', 'own', ''].includes(l.status) || unconfirmed(l)) && pairs(e.kind === 'out' ? e : l, e.kind === 'out' ? l : e) && (l.status !== 'own' || allMoves.some((mv) => mv.id === l.ref && !(e.kind === 'out' ? mv.from : mv.to))));
       const partnerMove = partnerLog?.status === 'own' ? allMoves.find((mv) => mv.id === partnerLog.ref) : null;
       const ownTransfer = isOwnName(e.name, own) || !!partnerLog;
       if (ownTransfer) {
@@ -216,6 +239,7 @@ export function capturesToItems(items, ctx) {
         // An incoming payment skipped earlier turned out to be your own money.
         if (other) {
           if (other.status === 'incoming' && added.includes(other)) out.counts.incoming--;
+          if (other.status === 'logged') out.removeExpenses.push(other.ref);
           other.status = 'own'; other.ref = mv.id;
         }
         if (to) out.transfersDone.push(`${to}:${mv.date.slice(0, 7)}`);

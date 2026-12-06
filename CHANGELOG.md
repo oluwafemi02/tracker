@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.2 (2026-12-06)
+- Names read from a screenshot can be a letter or two off, or run together ("AdaPOkafar"). Your own name is now still recognised.
+- Money arriving in a later screenshot pairs with a transfer still waiting under To check, and turns it into a move between your accounts.
+
 ## 1.7.1 (2026-12-06)
 - Code comment and a server test use made-up names. No change to how the app works.
 

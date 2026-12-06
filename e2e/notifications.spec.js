@@ -154,4 +154,23 @@ test.describe('Bank notifications', () => {
     expect(st.settings.ownNames).toEqual([]);
     expect(st.expenses.filter((e) => e.needsReview).map((e) => [e.amount, e.payee])).toEqual([[200, 'Ada Bello']]);
   });
+
+  test('money arriving in a later screenshot turns a transfer to check into a move', async ({ page }) => {
+    const server = fakeServer();
+    await server.setup(page);
+    await server.screenshot('Transfer sent\nnow\nYou sent €2 to AdaPOkafar Bello. It will arrive in seconds');
+    await boot(page, { state: connected(), standalone: true });
+    await expectToast(page, 'From your screenshots: 1 transfer to check');
+    await expect(page.locator('.check-block .tx-row')).toContainText('AdaPOkafar Bello');
+
+    await server.screenshot('Notification from Swedbank\n1m ago\n2 EUR received from Ada Okafor\nBello.', '2026-11-25T08:02:00.000Z');
+    await page.goto('./#settings/notifications');
+    await page.locator('#set-notifications').getByRole('button', { name: 'Check now' }).click();
+    await expectToast(page, 'From your screenshots: 1 move between your accounts');
+    const st = await getState(page);
+    expect(st.expenses.filter((e) => e.source === 'transfer')).toEqual([]);
+    expect(st.moves.map((m) => [m.amount, m.from, m.to])).toEqual([[2, 'rev', 'swed']]);
+    await page.goto('./#home');
+    await expect(page.locator('.check-block')).toHaveCount(0);
+  });
 });

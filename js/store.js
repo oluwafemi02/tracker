@@ -870,6 +870,8 @@ export function applyCaptures(items, { rate = () => null } = {}) {
     log: state.captureLog || [], expenses: state.expenses, moves: state.moves || [], rate, uid, accountForBank,
   });
   update((s) => {
+    // Transfers waiting to be checked that turned out to be your own money.
+    if (res.removeExpenses.length) s.expenses = s.expenses.filter((e) => !res.removeExpenses.includes(e.id) || !e.needsReview);
     s.expenses.push(...res.expenses);
     for (const mv of res.movesUpdated) { const i = s.moves.findIndex((x) => x.id === mv.id); if (i >= 0) s.moves[i] = mv; }
     s.moves.push(...res.moves);
