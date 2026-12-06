@@ -62,7 +62,7 @@ test.describe('Apple Pay logging', () => {
     await page.goto('./#settings/applepay');
     await page.getByRole('button', { name: 'Set up Apple Pay logging' }).click();
     await expectToast(page, 'Apple Pay logging is ready');
-    await expect(page.locator('.shortcut-steps')).toHaveAttribute('open', '');
+    await expect(page.locator('#set-applepay .shortcut-steps')).toHaveAttribute('open', '');
     const address = await page.locator('[data-applepay-url]').innerText();
     expect(address).toMatch(new RegExp(`^${SERVER}/in/${deviceId}/[a-f0-9]{48}$`));
 

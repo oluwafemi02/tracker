@@ -108,16 +108,31 @@ r = await call('POST', `/in/${deviceId}/${'b2'.repeat(16)}`, { amount: '€1' })
 assert.equal(r.status, 404, 'wrong token');
 r = await call('POST', `/in/${deviceId}/${token}`, { merchant: 'No amount' });
 assert.equal(r.status, 400);
+// Screen text from the Back Tap Shortcut: only the payments are kept, never the text.
+{
+  const screen = 'Notification from Swedbank\nFri 19:17\n100 EUR has been sent to ERIKA OLADAPO.\nWhatsApp\nAda: see you at 8, my PIN is 4421';
+  r = await call('POST', `/in/${deviceId}/${token}`, { text: screen });
+  assert.equal(r.status, 200);
+  assert.equal(await r.text(), 'Sent 1 payment to Tracker');
+  r = await call('POST', `/in/${deviceId}/${token}`, { text: 'Nothing to see here' });
+  assert.equal(await r.text(), 'No payment found on the screen');
+  const stored = [...kv.entries()].filter(([k]) => k.startsWith(`i:${deviceId}:`)).map(([, v]) => v).join('\n');
+  assert.ok(!stored.includes('PIN') && !stored.includes('WhatsApp'), 'other screen text is not stored');
+  assert.ok(stored.includes('ERIKA OLADAPO'));
+}
 r = await worker.fetch(new Request(`https://w.example/inbox?id=${deviceId}`, { headers: { Authorization: 'Bearer nope-nope-nope-nope' } }), env);
 assert.equal(r.status, 403, 'the inbox cannot be read without the device secret');
 r = await worker.fetch(new Request(`https://w.example/inbox?id=${deviceId}`, { headers: { Authorization: `Bearer ${secret}` } }), env);
 const inbox = (await r.json()).items;
-assert.deepEqual(inbox.map((i) => [i.amount, i.merchant]).sort(), [['3,20 €', 'Caffeine'], ['€12.50', 'Rimi']]);
+assert.deepEqual(inbox.filter((i) => i.amount).map((i) => [i.amount, i.merchant]).sort(), [['3,20 €', 'Caffeine'], ['€12.50', 'Rimi']]);
+const caps = inbox.filter((i) => i.entries);
+assert.equal(caps.length, 2);
+assert.deepEqual(caps.find((c) => c.entries.length).entries, [{ kind: 'out', amount: 100, currency: 'EUR', name: 'ERIKA OLADAPO', bank: 'Swedbank', when: 'fri 19:17' }]);
 assert.ok(inbox.every((i) => i.id && i.receivedAt));
 r = await call('POST', '/inbox/ack', { deviceId, ids: [inbox[0].id] }, secret);
 assert.equal((await r.json()).removed, 1);
 r = await worker.fetch(new Request(`https://w.example/inbox?id=${deviceId}`, { headers: { Authorization: `Bearer ${secret}` } }), env);
-assert.equal((await r.json()).items.length, 1);
+assert.equal((await r.json()).items.length, 3, 'one Apple Pay payment and two screen captures left');
 
 // ---- Encrypted backups
 const bid = 'c3'.repeat(32);

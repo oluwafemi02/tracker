@@ -87,11 +87,13 @@ function expenseRow(e) {
   const isTrip = !!e.tripId;
   const trip = isTrip ? S().trips.find((t) => t.id === e.tripId) : null;
   const sub = [isTrip ? `${trip?.name || 'Trip'}` : cat.name, e.note && e.note !== cat.name ? e.note : ''].filter(Boolean).join(', ');
+  // A transfer with its purpose as the title also says who it went to.
+  const catLine = e.payee && e.note !== e.payee ? `${cat.name}, to ${e.payee}` : cat.name;
   const main = isTrip ? e.baseAmount : (e.baseAmount ?? e.amount);
-  const action = e.source === 'close' ? `close-month" data-key="${e.closeMonth}` : isTrip ? 'trip-expense' : 'expense';
+  const action = e.source === 'close' ? `close-month" data-key="${e.closeMonth}` : isTrip ? 'trip-expense' : e.needsReview && store.fromScreen(e) ? 'check-payment' : 'expense';
   return `<li class="tx-row" data-action="${action}" data-id="${e.id}">
     <span class="tx-icon" aria-hidden="true">${isTrip ? '✈️' : cat.icon}</span>
-    <span class="tx-main"><span class="tx-title">${esc(e.note && !isTrip ? e.note : cat.name)}</span><span class="tx-sub">${esc(e.note && !isTrip ? cat.name : sub)}${e.billId ? ' <span class="tag">Bill</span>' : ''}${e.needsReview ? ' <span class="tag tag-check">Check</span>' : ''}${e.amountEstimated ? ' <span class="tag tag-check">Estimate</span>' : ''}</span></span>
+    <span class="tx-main"><span class="tx-title">${esc(e.note && !isTrip ? e.note : cat.name)}</span><span class="tx-sub">${esc(e.note && !isTrip ? catLine : sub)}${e.billId ? ' <span class="tag">Bill</span>' : ''}${e.needsReview ? ' <span class="tag tag-check">Check</span>' : ''}${e.amountEstimated ? ' <span class="tag tag-check">Estimate</span>' : ''}</span></span>
     <span class="tx-amt">${fmt(main, cur())}${e.currency !== cur() ? `<small>${fmt(e.amount, e.currency)}</small>` : ''}</span>
   </li>`;
 }
@@ -103,6 +105,22 @@ function transferNudges() {
       <span class="nudge-text"><b>Move ${fmt(x.amount, x.account.currency)} to ${esc(x.account.name)}</b> by ${shortDate(x.by)} for this month's bills.</span>
       <button class="btn btn-quiet btn-sm" data-action="transfer-done" data-id="${x.account.id}" data-month="${x.month}">Done</button>
     </div>`).join('');
+}
+
+// Payments read from bank notifications, waiting for a category and a note.
+function checkBlock() {
+  const items = store.toCheck();
+  if (!items.length) return '';
+  const c = cur();
+  return `<section class="block check-block">
+    <h2 class="block-title attention">To check</h2>
+    <ul class="list">${items.slice(0, 6).map((e) => `<li><button class="tx-row" data-action="check-payment" data-id="${e.id}">
+      <span class="tx-icon" aria-hidden="true">${e.source === 'card' ? '💳' : '↗️'}</span>
+      <span class="tx-main"><span class="tx-title">${esc(e.payee || e.note)}</span><span class="tx-sub">${e.source === 'card' ? 'Card payment' : 'Transfer'}${e.bank ? `, ${esc(e.bank)}` : ''}, ${shortDate(e.date)}</span></span>
+      <span class="tx-amt">${fmt(e.baseAmount ?? e.amount, c)}${e.currency !== c ? `<small>${fmt(e.amount, e.currency)}</small>` : ''}</span>
+    </button></li>`).join('')}</ul>
+    ${items.length > 6 ? `<p class="muted small center">${items.length - 6} more in Activity</p>` : ''}
+  </section>`;
 }
 
 // Category limits at 80% or more this month.
@@ -191,6 +209,7 @@ export function renderHome() {
       ${heroBlock(sum)}
       ${runway(sum)}
     </section>
+    ${checkBlock()}
     ${store.reviewCount() ? `<button class="nudge review-nudge" data-action="review-payments"><b>${store.reviewCount()} Apple Pay payment${store.reviewCount() === 1 ? '' : 's'} to check.</b> Pick a category once per shop.</button>` : ''}
     ${store.estimatedPayments().length ? `<button class="nudge" data-action="confirm-amounts"><b>${store.estimatedPayments().length === 1 ? `${esc(store.estimatedPayments()[0].note)} was logged at the usual amount.` : `${store.estimatedPayments().length} bills were logged at their usual amount.`}</b> Enter what was actually charged.</button>` : ''}
     ${recapNudge()}
@@ -273,6 +292,12 @@ export function renderActivity() {
       return (e.note || '').toLowerCase().includes(q) || cat.includes(q) || String(e.amount).includes(q);
     });
   }
+  // Moves between your own accounts show in the list but not in any total.
+  if (!activityCat) {
+    const moves = store.movesInMonth(key).map((m) => ({ ...m, isMove: true }))
+      .filter((m) => !q || 'moved between accounts'.includes(q) || [m.note, m.fromBank, m.toBank, store.account(m.from)?.name, store.account(m.to)?.name].some((x) => (x || '').toLowerCase().includes(q)) || String(m.amount).includes(q));
+    items.push(...moves);
+  }
   items.sort((a, b) => (a.date === b.date ? (a.createdAt < b.createdAt ? 1 : -1) : a.date < b.date ? 1 : -1));
   const groups = [];
   for (const e of items) {
@@ -297,8 +322,20 @@ export function renderActivity() {
     ${bars(sum, key)}
     <div class="search"><input type="search" placeholder="Search notes, categories, amounts" value="${esc(activitySearch)}" data-input="activity-search" aria-label="Search"></div>
     ${activityCat ? `<p class="filter-pill">Showing ${esc(store.category(activityCat).name)} <button class="link-btn" data-action="filter-cat" data-cat="${activityCat}">Show all</button></p>` : ''}
-    ${groups.length ? groups.map((g) => `<section class="day-group"><h3 class="day-head"><span>${dayHeading(g.date)}</span><span>${fmt(g.items.reduce((s, e) => s + (e.baseAmount ?? e.amount), 0), c)}</span></h3><ul class="list">${g.items.map(expenseRow).join('')}</ul></section>`).join('')
+    ${groups.length ? groups.map((g) => `<section class="day-group"><h3 class="day-head"><span>${dayHeading(g.date)}</span><span>${fmt(g.items.filter((e) => !e.isMove).reduce((s, e) => s + (e.baseAmount ?? e.amount), 0), c)}</span></h3><ul class="list">${g.items.map((e) => (e.isMove ? moveRow(e) : expenseRow(e))).join('')}</ul></section>`).join('')
       : emptyState(q || activityCat ? 'Nothing matches' : 'Nothing logged this month', q || activityCat ? 'Try a different search or clear the filter.' : 'Tap + to add an expense.')}`;
+}
+
+// Money moved between your own accounts: listed, never counted as spending.
+function moveRow(m) {
+  const name = (id, bank) => (id && store.account(id)?.name) || bank || '';
+  const from = name(m.from, m.fromBank), to = name(m.to, m.toBank);
+  const title = from && to ? `${from} to ${to}` : to ? `Moved to ${to}` : from ? `Moved from ${from}` : 'Moved between accounts';
+  return `<li class="tx-row tx-move" data-action="move" data-id="${m.id}">
+    <span class="tx-icon" aria-hidden="true">⇄</span>
+    <span class="tx-main"><span class="tx-title">${esc(title)}</span><span class="tx-sub">${esc(m.note || 'Between your accounts, not counted')}</span></span>
+    <span class="tx-amt">${fmt(m.amount, m.currency)}</span>
+  </li>`;
 }
 
 export { expenseRow, shortDate };

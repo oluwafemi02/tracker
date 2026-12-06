@@ -8,7 +8,7 @@ import { renderHome, renderActivity, setActivityMonth, setActivityFilter, showCa
 import { renderBills, billDetail, payNow, setBillsView, setAccountMonth } from './views-bills.js';
 import { renderTrips, renderTrip } from './views-trips.js';
 import { renderSettings, mountSettings, backup, csv, reimport, erase, deleteCategory, recoverTrips } from './views-settings.js';
-import { expenseSheet, billSheet, tripSheet, tripExpenseSheet, reviewSheet, accountSheet, assignAccountsSheet, confirmAmountsSheet, closeMonthSheet, limitsSheet, savingsGoalSheet, depositSheet } from './forms.js';
+import { expenseSheet, billSheet, tripSheet, tripExpenseSheet, reviewSheet, accountSheet, assignAccountsSheet, confirmAmountsSheet, closeMonthSheet, limitsSheet, savingsGoalSheet, depositSheet, checkPaymentSheet, moveSheet } from './forms.js';
 import * as rem from './reminders.js';
 import * as push from './push.js';
 import { VERSION } from './version.js';
@@ -152,6 +152,16 @@ on('review-payments', () => reviewSheet());
 on('confirm-amounts', () => confirmAmountsSheet());
 on('close-month', ({ key }) => closeMonthSheet(key));
 on('limits', () => limitsSheet());
+on('own-name-add', () => {
+  const input = document.querySelector('input[name="own-name"]');
+  const v = input?.value.trim();
+  if (!v) { toast('Type the name first'); return; }
+  store.setOwnNames([...(store.getState().settings.ownNames || []), v]);
+  toast('Name added');
+});
+on('own-name-remove', ({ name }) => { store.setOwnNames((store.getState().settings.ownNames || []).filter((n) => n !== name)); toast('Name removed'); });
+on('check-payment', ({ id }) => checkPaymentSheet(store.getState().expenses.find((e) => e.id === id)));
+on('move', ({ id }) => moveSheet(store.getState().moves.find((m) => m.id === id)));
 on('limit-cat', ({ cat }) => { setActivityMonth(monthKey(today())); showCategory(cat); go('#activity'); });
 on('recap', ({ key }) => {
   store.update((s) => { s.settings.summarySeen = key; }, { silent: true });
@@ -196,7 +206,8 @@ on('applepay-copy', async () => {
 on('applepay-check', async () => {
   try {
     const r = await push.fetchInbox();
-    toast(r?.added ? `Added ${r.added} payment${r.added === 1 ? '' : 's'}` : 'No new payments');
+    const parts = [r?.added ? `Added ${r.added} payment${r.added === 1 ? '' : 's'}` : '', screenMessage(r?.screen)].filter(Boolean);
+    toast(parts.length ? parts.join('. ') : 'No new payments');
   } catch (e) { toast(e.message, { tone: 'warn' }); }
   render({ keepScroll: true });
 });
@@ -251,9 +262,28 @@ async function onResume() {
   await rem.localCheck().catch(() => {});
   push.sync().catch(() => {});
   push.fetchInbox().then((r) => {
-    if (r?.added) toast(r.review ? `Added ${r.added} Apple Pay payment${r.added === 1 ? '' : 's'}. ${r.review} to check.` : `Added ${r.added} Apple Pay payment${r.added === 1 ? '' : 's'}`);
+    const msg = [
+      r?.added ? (r.review ? `Added ${r.added} Apple Pay payment${r.added === 1 ? '' : 's'}. ${r.review} to check.` : `Added ${r.added} Apple Pay payment${r.added === 1 ? '' : 's'}`) : '',
+      screenMessage(r?.screen),
+    ].filter(Boolean).join(' ').replace(/([^.])\s(From)/, '$1. $2');
+    if (msg) toast(msg);
   }).catch(() => {});
   push.autoBackup().catch(() => {});
+}
+
+// What the Back Tap screenshots added, in one sentence.
+function screenMessage(c) {
+  if (!c) return '';
+  const n = (k, one, many = `${one}s`) => (c[k] ? `${c[k]} ${c[k] === 1 ? one : many}` : '');
+  const parts = [
+    n('payments', 'transfer to check', 'transfers to check'),
+    n('cards', 'card payment added', 'card payments added'),
+    n('moved', 'move between your accounts', 'moves between your accounts'),
+    n('incoming', 'incoming payment left out', 'incoming payments left out'),
+    n('duplicates', 'already logged', 'already logged'),
+    n('unread', 'screenshot with no payment', 'screenshots with no payment'),
+  ].filter(Boolean);
+  return parts.length ? `From your screenshots: ${parts.join(', ')}` : '';
 }
 
 function handleDeepLink() {

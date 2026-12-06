@@ -5,6 +5,7 @@ import { SPEND_CATEGORIES, TRIP_CATEGORIES, SYSTEM_CATEGORIES } from './categori
 import { round2 } from './money.js';
 import { migrateLegacy, hasLegacyData } from './migrate.js';
 import { learn, merchantKey } from './applepay.js';
+import { capturesToItems, isOwnName, sameName, nameKey } from './capture.js';
 
 export const STORAGE_KEY = 'ledger.v1';
 
@@ -30,6 +31,7 @@ const DEFAULT_STATE = () => ({
     lastExpenseAccountId: null,
     cloudBackup: { enabled: false, keyRaw: '', backupId: '', lastAt: null, lastHash: null, lastError: null },
     monthlySummary: true,
+    ownNames: [],
     summarySeen: null,
     limitAlerts: {},
   },
@@ -41,6 +43,8 @@ const DEFAULT_STATE = () => ({
   merchantRules: {},
   accounts: [],
   limits: {},
+  moves: [],
+  captureLog: [],
   notified: {},
 });
 
@@ -447,7 +451,10 @@ export { daysInMonth };
 
 // ---------- Apple Pay payments
 
-export const reviewCount = () => state.expenses.filter((e) => e.needsReview).length;
+// Payments read from bank notifications are checked one by one (toCheck); the rest
+// (Apple Pay) are checked together by shop.
+export const fromScreen = (e) => e.source === 'transfer' || e.source === 'card';
+export const reviewCount = () => state.expenses.filter((e) => e.needsReview && !fromScreen(e)).length;
 
 // Set categories for payments being checked, remember each shop, and apply the
 // choice to other unchecked payments from the same shop.
@@ -846,3 +853,137 @@ export function savingsDue(t = today()) {
   }
   return out;
 }
+
+// ---------- bank notifications (Back Tap screenshots)
+
+// The account for a bank named in a notification ("Swedbank" -> your Swedbank account).
+export function accountForBank(bank) {
+  if (!bank) return null;
+  const b = nameKey(bank);
+  return state.accounts.find((a) => { const n = nameKey(a.name); return n && (n.includes(b) || b.includes(n)); })?.id || null;
+}
+
+// Add what the server read from screenshots. Returns counts for the toast.
+export function applyCaptures(items, { rate = () => null } = {}) {
+  const res = capturesToItems(items, {
+    main: state.settings.currency, rules: state.merchantRules, ownNames: state.settings.ownNames || [],
+    log: state.captureLog || [], expenses: state.expenses, moves: state.moves || [], rate, uid, accountForBank,
+  });
+  update((s) => {
+    s.expenses.push(...res.expenses);
+    for (const mv of res.movesUpdated) { const i = s.moves.findIndex((x) => x.id === mv.id); if (i >= 0) s.moves[i] = mv; }
+    s.moves.push(...res.moves);
+    s.settings.ownNames = [...(s.settings.ownNames || []), ...res.ownNames];
+    for (const k of res.transfersDone) s.settings.transfersDone[k] = s.settings.transfersDone[k] || Date.now();
+    // Keep 120 days of captures to spot the same notification in a later screenshot.
+    const since = Date.now() - 120 * 86400e3;
+    s.captureLog = res.log.filter((l) => l.at >= since).slice(-600);
+  });
+  return res.counts;
+}
+
+const setLogStatus = (s, ref, status, newRef = ref) => { for (const l of s.captureLog || []) if (l.ref === ref) { l.status = status; l.ref = newRef; } };
+
+// Payments still to check, newest first.
+export const toCheck = () => state.expenses.filter((e) => e.needsReview && fromScreen(e)).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+
+// Confirm a payment from a notification or Apple Pay: category, what it was for, amount, date, account.
+export function confirmPayment(id, { category, purpose = '', amount, date, accountId }) {
+  update((s) => {
+    const e = s.expenses.find((x) => x.id === id);
+    if (!e) return;
+    const label = e.payee || e.note;
+    if (amount > 0 && amount !== e.amount) { e.baseAmount = round2(e.baseAmount * (amount / e.amount)); e.amount = round2(amount); }
+    if (date) e.date = date;
+    if (accountId !== undefined) e.accountId = accountId || null;
+    if (category) { e.category = category; learn(s.merchantRules, label, category); }
+    if (e.payee) { e.purpose = purpose.trim(); e.note = e.purpose || e.payee; }
+    else if (purpose.trim()) e.purpose = purpose.trim();
+    e.needsReview = false;
+  });
+}
+
+// Not something to log (a refund, a test, already logged by hand): remove it.
+// The screenshot log remembers it, so a later screenshot of the same notification is ignored.
+export function dismissPayment(id) {
+  update((s) => {
+    s.expenses = s.expenses.filter((e) => e.id !== id);
+    setLogStatus(s, id, 'dismissed');
+  });
+}
+
+// It was money moved between your own accounts: not spending. Remembers the name as yours.
+export function markAsOwnTransfer(id, toAccountId = null) {
+  let mv = null;
+  update((s) => {
+    const e = s.expenses.find((x) => x.id === id);
+    if (!e) return;
+    s.expenses = s.expenses.filter((x) => x.id !== id);
+    mv = { id: uid('m'), amount: e.amount, currency: e.currency, from: e.accountId || null, to: toAccountId || null, fromBank: e.bank || null, toBank: null, date: e.date, note: '', createdAt: e.createdAt || new Date().toISOString() };
+    s.moves.push(mv);
+    if (e.payee && !isOwnName(e.payee, s.settings.ownNames)) s.settings.ownNames.push(e.payee);
+    if (mv.to) s.settings.transfersDone[`${mv.to}:${mv.date.slice(0, 7)}`] = Date.now();
+    setLogStatus(s, id, 'own', mv.id);
+  });
+  return mv;
+}
+
+export function deleteMove(id) {
+  update((s) => { s.moves = s.moves.filter((m) => m.id !== id); });
+}
+
+export function saveMove(data) {
+  update((s) => {
+    const i = s.moves.findIndex((m) => m.id === data.id);
+    if (i >= 0) s.moves[i] = { ...s.moves[i], ...data };
+  });
+}
+
+export const movesInMonth = (key) => (state.moves || []).filter((m) => m.date.startsWith(key));
+
+// A bill this payment probably pays: due within the last 10 days or the next 5, with the
+// same amount (2% either way) or the payee's name in the bill's name.
+export function billForPayment(e) {
+  if (!e || e.billId) return null;
+  return state.bills.filter((b) => b.active !== false && b.nextDue && b.currency === e.currency).find((b) => {
+    const d = diffDays(e.date, b.nextDue);
+    if (d < -5 || d > 10) return false;
+    const amt = billAmount(b);
+    const sameAmount = Math.abs(amt - e.amount) <= Math.max(0.01, amt * 0.02);
+    const named = e.payee && nameKey(b.name).split(' ').some((w) => w.length >= 4 && nameKey(e.payee).includes(w));
+    return sameAmount || named;
+  }) || null;
+}
+
+// Use the payment from the notification to mark the bill paid (one expense, not two).
+export function payBillWithPayment(id, billId, { purpose = '' } = {}) {
+  const e = state.expenses.find((x) => x.id === id);
+  if (!e) return null;
+  let paid = null;
+  update((s) => {
+    s.expenses = s.expenses.filter((x) => x.id !== id);
+    paid = markBillPaid(billId, { paidOn: e.date, amount: e.amount, baseAmount: e.baseAmount }, s);
+    if (!paid) { s.expenses.push(e); return; }
+    if (e.accountId) paid.accountId = e.accountId;
+    if (e.payee) paid.payee = e.payee;
+    if (purpose.trim()) paid.purpose = purpose.trim();
+    setLogStatus(s, id, 'logged', paid.id);
+  });
+  return paid;
+}
+
+// What earlier payments to this person were for, most recent first (for quick picks).
+export function purposesFor(payee) {
+  const out = [];
+  for (const e of [...state.expenses].reverse()) {
+    if (e.payee && e.purpose && sameName(e.payee, payee) && !out.includes(e.purpose)) out.push(e.purpose);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+export function setOwnNames(names) {
+  update((s) => { s.settings.ownNames = [...new Set(names.map((n) => n.replace(/\s+/g, ' ').trim()).filter(Boolean))]; });
+}
+
+export { sameName };

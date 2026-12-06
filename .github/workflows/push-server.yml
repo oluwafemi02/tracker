@@ -12,6 +12,8 @@ on:
       - 'js/ics.js'
       - 'js/dates.js'
       - 'js/money.js'
+      - 'js/capture.js'
+      - 'js/applepay.js'
       - '.github/workflows/push-server.yml'
 
 concurrency: push-server

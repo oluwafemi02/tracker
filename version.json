@@ -1,5 +1,5 @@
 {
-  "version": "1.6.0",
-  "releaseDate": "2026-11-26",
-  "description": "Monthly summary on the 1st, category limits, bill price-change check, and savings goals for trips."
+  "version": "1.7.0",
+  "releaseDate": "2026-12-06",
+  "description": "Log transfers and online card payments from bank notifications with a Back Tap Shortcut; moves between your own accounts are not counted as spending."
 }

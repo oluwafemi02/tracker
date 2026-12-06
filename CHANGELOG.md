@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.0 (2026-12-06)
+- Bank notifications: a Back Tap Shortcut screenshots the screen (a notification, Notification Center or the bank's payment screen) and sends the text. The push server keeps only the payments it finds (amount, name, bank, time), never the rest of the screen.
+- Transfers to other people are added as spending right away and listed under "To check" on Home. Confirm each with a category and what it was for (earlier notes for the same person are offered), or dismiss it.
+- Online card payments are added like Apple Pay ones; a card payment already logged by Apple Pay is skipped.
+- Money moved between your own accounts is recognised (a transfer out and in together, or a name you use) and listed in Activity without counting as spending. It also ticks off the "Move X to account" reminder. Names can be managed in Settings, Bank notifications.
+- A transfer that matches a bill that is due offers to mark the bill paid instead, so it is not counted twice.
+- The same notification in a later screenshot is only logged once. Money in from other people is left out.
+
 ## 1.6.0 (2026-11-26)
 - Monthly summary: on the 1st, a push with last month's total, how it compares with the budget, and the category that changed most ("Groceries up 18% on October"). Also on Home for the first week. Can be turned off in Reminders.
 - Category limits: set a monthly limit per category. An alert shows at 80% and again when you go over, Home lists categories close to their limit, and Activity shows each bar against its limit.

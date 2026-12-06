@@ -2,7 +2,7 @@
 // The phone keeps all data. It sends the server only the reminder schedule
 // (bill name, amount unless hidden, and when to alert) plus a calendar list of bills.
 
-import { getState, update, attentionCount, uid, accountForCard, billAmount } from './store.js';
+import { getState, update, attentionCount, uid, accountForCard, billAmount, applyCaptures } from './store.js';
 import { inboxToExpenses } from './applepay.js';
 import { lastRate, fetchRate, ECB } from './money.js';
 import { encryptJSON, decryptJSON, backupPayload, dataHash, deriveKeys, restoredState } from './backup.js';
@@ -142,9 +142,15 @@ export function fetchInbox() {
         return { added: 0 };
       }
       const main = getState().settings.currency;
-      const curs = new Set(items.map((i) => (String(i.amount).match(/\b[A-Z]{3}\b/) || [])[0]).filter(Boolean));
+      // Two kinds of item: Apple Pay payments, and payments read from a screenshot.
+      const screens = items.filter((i) => Array.isArray(i.entries));
+      const pays = items.filter((i) => !Array.isArray(i.entries));
+      const curs = new Set([
+        ...pays.map((i) => (String(i.amount).match(/\b[A-Z]{3}\b/) || [])[0]),
+        ...screens.flatMap((i) => i.entries.map((e) => e.currency)),
+      ].filter(Boolean));
       for (const c of curs) if (c !== main && ECB.has(c) && !lastRate(c, main)) await fetchRate(c, main);
-      const res = inboxToExpenses(items, {
+      const res = inboxToExpenses(pays, {
         main, rules: getState().merchantRules, existing: getState().expenses, uid, rate: (c) => lastRate(c, main), accountFor: (c) => accountForCard(c),
       });
       update((st) => {
@@ -152,8 +158,9 @@ export function fetchInbox() {
         st.settings.applePay.lastFetch = new Date().toISOString();
         st.settings.applePay.lastError = null;
       });
-      await api('/inbox/ack', { deviceId, ids: res.done });
-      return { added: res.expenses.length, review: res.expenses.filter((e) => e.needsReview).length, refunds: res.refunds };
+      const screen = screens.length ? applyCaptures(screens, { rate: (c) => lastRate(c, main) }) : null;
+      await api('/inbox/ack', { deviceId, ids: [...res.done, ...screens.map((i) => i.id)] });
+      return { added: res.expenses.length, review: res.expenses.filter((e) => e.needsReview).length, refunds: res.refunds, screen };
     } catch (err) {
       update((st) => { st.settings.applePay.lastError = err.message; }, { silent: true });
       throw err;

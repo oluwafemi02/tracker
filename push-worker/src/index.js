@@ -10,6 +10,9 @@
 //   GET    /cal/<deviceId>.ics?k=<secret>  calendar feed of bills
 //
 // Apple Pay inbox (payments sent by an iPhone Shortcut, picked up by the app)
+//   POST   /in/<deviceId>/<token>      { amount, merchant, card }  Apple Pay (Wallet automation)
+//                                       { text }                     Screen text (Back Tap Shortcut): only the payments
+//                                                                    found in it are kept; the reply is a short sentence.
 //   POST   /inbox/setup                { deviceId, token }                       Bearer <secret>
 //   POST   /in/<deviceId>/<token>      { amount, merchant, card }                (the Shortcut; write only)
 //   GET    /inbox?id=<deviceId>                                                  Bearer <secret>
@@ -21,6 +24,7 @@
 
 import { sendPush } from './webpush.js';
 import { buildICS } from './ics.js';
+import { parseCapture } from '../../js/capture.js';
 
 const MAX_ITEMS = 400;
 const MAX_INBOX = 300;
@@ -113,6 +117,18 @@ async function handle(req, env) {
     const raw = await req.text();
     let data = {};
     try { data = JSON.parse(raw); } catch { data = Object.fromEntries(new URLSearchParams(raw)); }
+    const list = await env.DEVICES.list({ prefix: `i:${id}:` });
+    if (list.keys.length >= MAX_INBOX) return json(env, { error: 'Inbox is full. Open Tracker to empty it.' }, 429);
+    const key = `i:${id}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const screen = data.text ?? data.Text;
+    if (screen !== undefined && !(data.amount ?? data.Amount)) {
+      // Read the payments now and drop the rest of the screen text.
+      const entries = parseCapture(String(screen).slice(0, 8000));
+      await env.DEVICES.put(key, JSON.stringify({ entries, receivedAt: new Date().toISOString() }), { expirationTtl: 120 * 86400 });
+      const n = entries.length;
+      const msg = n ? `Sent ${n} payment${n === 1 ? '' : 's'} to Tracker` : 'No payment found on the screen';
+      return new Response(msg, { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' } });
+    }
     const tx = {
       amount: String(data.amount ?? data.Amount ?? '').slice(0, 40),
       merchant: String(data.merchant ?? data.Merchant ?? data.name ?? '').slice(0, 80),
@@ -120,9 +136,6 @@ async function handle(req, env) {
       receivedAt: new Date().toISOString(),
     };
     if (!tx.amount) return json(env, { error: 'Missing amount' }, 400);
-    const list = await env.DEVICES.list({ prefix: `i:${id}:` });
-    if (list.keys.length >= MAX_INBOX) return json(env, { error: 'Inbox is full. Open Tracker to empty it.' }, 429);
-    const key = `i:${id}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     await env.DEVICES.put(key, JSON.stringify(tx), { expirationTtl: 120 * 86400 });
     return json(env, { ok: true });
   }

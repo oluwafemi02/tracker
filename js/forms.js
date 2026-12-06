@@ -507,7 +507,7 @@ export function tripExpenseSheet(existing, trip, { amount: prefill } = {}) {
 
 export function reviewSheet() {
   const s = S();
-  const items = s.expenses.filter((e) => e.needsReview).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  const items = s.expenses.filter((e) => e.needsReview && !store.fromScreen(e)).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
   if (!items.length) return;
   const cats = store.categoriesByUse();
   openSheet(`<form class="sheet-body">
@@ -895,6 +895,136 @@ export function depositSheet(trip, existing = null) {
         closeSheet();
         const after = store.tripSavings(S().trips.find((t) => t.id === trip.id));
         toast(existing ? 'Changes saved' : after?.done ? `Goal reached for ${trip.name}` : `Put aside ${fmt(d.amount, c)}`);
+      });
+    },
+  });
+}
+
+// ---------- payments read from bank notifications
+
+export function checkPaymentSheet(e) {
+  if (!e) return;
+  const s = S();
+  const isCard = e.source === 'card';
+  const label = e.payee || e.note;
+  const cats = store.categoriesByUse();
+  const top = cats.slice(0, 8);
+  if (!top.some((c) => c.id === e.category)) { const cur = cats.find((c) => c.id === e.category); if (cur) top.push(cur); }
+  const rest = cats.filter((c) => !top.includes(c));
+  const bill = store.billForPayment(e);
+  const purposes = e.payee ? store.purposesFor(e.payee) : [];
+  openSheet(`<form class="sheet-body" novalidate>
+      <header class="sheet-head"><h2 class="sheet-title">${isCard ? `Card payment at ${esc(label)}` : `Transfer to ${esc(label)}`}</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></header>
+      <p class="muted small check-from">${e.bank ? `From your ${esc(e.bank)} notification` : 'From a bank notification'}, ${shortDate(e.date)}</p>
+      ${bill ? `<div class="match-bill"><p>Is this <b>${esc(bill.name)}</b>? It is due ${shortDate(bill.nextDue)}, ${fmt(store.billAmount(bill), bill.currency)}.</p><button type="button" class="btn btn-quiet btn-sm" data-paybill>Mark ${esc(bill.name)} as paid</button></div>` : ''}
+      <div class="amount-field">
+        <input name="amount" type="text" inputmode="decimal" value="${e.amount}" aria-label="Amount">
+        <span class="cur-fixed">${e.currency}</span>
+      </div>
+      <label class="field"><span>${isCard ? 'Note (optional)' : 'What was it for?'}</span><input name="purpose" class="input" maxlength="120" value="${esc(e.purpose || '')}" placeholder="${isCard ? 'e.g. Phone case' : 'e.g. Rent for December, dinner share'}"></label>
+      ${purposes.length ? `<div class="chip-row purposes">${purposes.map((p) => `<button type="button" class="chip-btn" data-purpose="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : ''}
+      <div class="field-label">Category</div>
+      ${categoryGrid(top, e.category)}
+      ${rest.length ? `<details class="more-cats"><summary>More categories</summary>${categoryGrid(rest, e.category)}</details>` : ''}
+      ${s.accounts.length ? `<div class="field-label">Paid from</div><div class="chip-row">${chip('accountId', '', 'Not set', !e.accountId)}${s.accounts.map((a) => chip('accountId', a.id, esc(a.name), a.id === e.accountId)).join('')}</div>` : ''}
+      ${dateChips('date', e.date)}
+      ${isCard ? '' : '<button type="button" class="link-btn" data-own>This was between my own accounts</button>'}
+      <p class="form-error" role="alert"></p>
+      <div class="sheet-foot">
+        <button type="button" class="btn btn-quiet" data-dismiss>Dismiss</button>
+        <button class="btn btn-primary btn-wide">Log it</button>
+      </div>
+    </form>`, {
+    tall: true,
+    onMount(sheet) {
+      const form = sheet.querySelector('form');
+      wireDateChips(sheet, 'date');
+      sheet.querySelectorAll('[data-purpose]').forEach((b) => b.addEventListener('click', () => { form.purpose.value = b.dataset.purpose; }));
+      const purpose = () => form.purpose.value.trim();
+      sheet.querySelector('[data-dismiss]').addEventListener('click', () => {
+        const copy = { ...e };
+        store.dismissPayment(e.id);
+        closeSheet();
+        toast('Dismissed, not logged', { action: 'Undo', onAction: () => store.saveExpense(copy) });
+      });
+      sheet.querySelector('[data-own]')?.addEventListener('click', () => {
+        store.markAsOwnTransfer(e.id);
+        closeSheet();
+        toast(`Saved as money moved between your accounts. ${tidy(label)} is remembered as you.`);
+      });
+      sheet.querySelector('[data-paybill]')?.addEventListener('click', () => {
+        const change = store.priceChange(bill.id, e.amount);
+        store.payBillWithPayment(e.id, bill.id, { purpose: purpose() });
+        closeSheet();
+        toast(`${bill.name} paid`);
+        if (change && S().bills.find((b) => b.id === bill.id)?.nextDue) setTimeout(() => priceChangeSheet(change), 280);
+      });
+      form.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        const err = sheet.querySelector('.form-error');
+        const amount = parseAmount(form.amount.value);
+        if (!(amount > 0)) { err.textContent = 'Enter an amount above zero.'; form.amount.focus(); return; }
+        const category = form.querySelector('input[name="category"]:checked')?.value;
+        if (!category) { err.textContent = 'Pick a category.'; return; }
+        const acct = form.querySelector('input[name="accountId"]');
+        store.confirmPayment(e.id, {
+          category, purpose: purpose(), amount, date: form.date.value || e.date,
+          ...(acct ? { accountId: form.querySelector('input[name="accountId"]:checked')?.value || null } : {}),
+        });
+        haptic();
+        closeSheet();
+        const left = store.toCheck().length;
+        toast(left ? `Logged. ${left} more to check.` : `Logged ${fmt(amount, e.currency)}`);
+      });
+    },
+  });
+}
+
+const tidy = (n) => (n === n.toUpperCase() ? n.toLowerCase().replace(/(^|\s)(\p{L})/gu, (m, a, b) => a + b.toUpperCase()) : n);
+
+export function moveSheet(m) {
+  if (!m) return;
+  const s = S();
+  const acctChips = (name, value, bank) => `<div class="chip-row">${chip(name, '', bank ? esc(bank) : 'Not set', !value)}${s.accounts.map((a) => chip(name, a.id, esc(a.name), a.id === value)).join('')}</div>`;
+  openSheet(`<form class="sheet-body" novalidate>
+      <header class="sheet-head"><h2 class="sheet-title">Moved between accounts</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></header>
+      <p class="hero-amount move-amt">${fmt(m.amount, m.currency)}</p>
+      <p class="muted small">${shortDate(m.date)}. Not counted as spending.</p>
+      ${s.accounts.length ? `<div class="field-label">From</div>${acctChips('from', m.from, m.fromBank)}<div class="field-label">To</div>${acctChips('to', m.to, m.toBank)}` : ''}
+      <input name="note" class="input" placeholder="Note (optional)" value="${esc(m.note || '')}" maxlength="120">
+      <button type="button" class="link-btn" data-spend>This was spending, not my own account</button>
+      <div class="sheet-foot">
+        <button type="button" class="btn btn-quiet danger-text" data-delete>Delete</button>
+        <button class="btn btn-primary btn-wide">Save changes</button>
+      </div>
+    </form>`, {
+    onMount(sheet) {
+      const form = sheet.querySelector('form');
+      sheet.querySelector('[data-delete]').addEventListener('click', () => {
+        store.deleteMove(m.id);
+        closeSheet();
+        toast('Removed', { action: 'Undo', onAction: () => store.update((st) => { st.moves.push(m); }) });
+      });
+      sheet.querySelector('[data-spend]').addEventListener('click', () => {
+        // Turn it into a transfer to check, and stop treating that name as yours.
+        const log = (S().captureLog || []).find((l) => l.ref === m.id && l.kind === 'out');
+        store.update((st) => {
+          st.moves = st.moves.filter((x) => x.id !== m.id);
+          const id = store.uid('e');
+          const payee = log ? tidy(log.name) : 'Transfer';
+          st.expenses.push({ id, amount: m.amount, currency: m.currency, baseAmount: m.amount, category: 'other', note: payee, payee, date: m.date, billId: null, person: '', source: 'transfer', bank: m.fromBank, accountId: m.from, needsReview: true, createdAt: new Date().toISOString() });
+          if (log) st.settings.ownNames = st.settings.ownNames.filter((n) => !store.sameName(n, log.name));
+          for (const l of st.captureLog || []) if (l.ref === m.id) { l.status = l.kind === 'out' ? 'logged' : 'incoming'; l.ref = l.kind === 'out' ? id : null; }
+        });
+        closeSheet();
+        toast('Moved to To check on Home');
+      });
+      form.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        const val = (n) => form.querySelector(`input[name="${n}"]:checked`)?.value || null;
+        store.saveMove({ id: m.id, note: form.note.value.trim(), ...(s.accounts.length ? { from: val('from'), to: val('to') } : {}) });
+        closeSheet();
+        toast('Changes saved');
       });
     },
   });

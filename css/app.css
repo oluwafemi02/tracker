@@ -443,3 +443,18 @@ input[type='date'].input, input[type='time'].input { min-width: 0; max-width: 10
 .save-start b { font-size: 16px; color: var(--pine); }
 .saved-line { margin: 14px 0 0; }
 .price-change .stack { margin-top: 14px; }
+
+/* ---------- 1.7: bank notifications */
+.check-block .list > li + li { border-top: 1px solid var(--line); }
+button.tx-row { width: 100%; border: 0; background: none; text-align: left; font: inherit; color: inherit; }
+.tx-move .tx-amt { color: var(--ink-3); font-weight: 500; }
+.tx-move .tx-icon { color: var(--pine); font-size: 18px; }
+.check-from { margin: -4px 0 10px; }
+.match-bill { background: var(--pine-soft); border-radius: 14px; padding: 12px 14px; margin: 0 0 12px; display: grid; gap: 8px; }
+.match-bill p { margin: 0; font-size: 15px; }
+.match-bill .btn { justify-self: start; }
+.purposes { margin-top: -4px; }
+.move-amt { margin: 4px 0 2px; }
+.own-names { margin-top: 14px; }
+.inline-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-top: 8px; }
+.purposes .chip-btn { margin-top: 6px; }

@@ -71,6 +71,41 @@ function remindersSection() {
 
 const when = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'never');
 
+// Bank notifications: a Back Tap Shortcut screenshots the screen and sends its text.
+function notificationsSection() {
+  const s = S();
+  const ap = s.settings.applePay || {};
+  const names = s.settings.ownNames || [];
+  const namesBlock = `<div class="own-names">
+      <div class="field-label">Names your banks show for you</div>
+      <p class="muted small">Transfers to or from these names are moves between your own accounts and do not count as spending. Names are added for you when a transfer out of one account and into another show up together.</p>
+      ${names.length ? `<ul class="plain-list">${names.map((n) => `<li><span>${esc(n)}</span><button class="link-btn danger-text" data-action="own-name-remove" data-name="${esc(n)}" aria-label="Remove ${esc(n)}">Remove</button></li>`).join('')}</ul>` : ''}
+      <div class="inline-add"><input class="input" name="own-name" placeholder="Add a name" aria-label="Add a name"><button class="btn btn-quiet" data-action="own-name-add">Add</button></div>
+    </div>`;
+  let body;
+  if (!ap.enabled) {
+    body = '<p class="muted small">Set up Apple Pay logging above first. Bank notifications are sent to the same address.</p>';
+  } else {
+    body = `<p class="muted small">Log transfers and online card payments from your bank's notifications. When a notification shows, double-tap the back of your iPhone. It reads the screen and sends the payments it finds to Tracker. You confirm each one with a category and a note.</p>
+      <details class="shortcut-steps"><summary>Shortcut setup steps</summary>
+        <ol class="steps">
+          <li>Copy your payment address: <button class="btn btn-quiet btn-sm" data-action="applepay-copy">Copy address</button></li>
+          <li>Open the <b>Shortcuts</b> app, stay on the <b>Shortcuts</b> tab and tap <b>+</b>. Name it <b>Log to Tracker</b>.</li>
+          <li>Add the action <b>Take Screenshot</b>.</li>
+          <li>Add <b>Extract Text from Image</b>. It uses the screenshot.</li>
+          <li>Add <b>Get Contents of URL</b> and paste the address as the URL.</li>
+          <li>Tap the arrow to show more. Set <b>Method</b> to <b>POST</b> and <b>Request Body</b> to <b>JSON</b>. Tap <b>Add new field</b>, choose <b>Text</b>, type <code>text</code> as the Key, and for the value pick <b>Text from Image</b> from the bar above the keyboard.</li>
+          <li>Add <b>Show Notification</b> and pick <b>Contents of URL</b>. It tells you how many payments were sent.</li>
+          <li>Open the <b>Settings</b> app: <b>Accessibility</b>, <b>Touch</b>, <b>Back Tap</b>, <b>Double Tap</b>, then choose <b>Log to Tracker</b>.</li>
+          <li>Try it: pull down your notifications and double-tap the back of the phone. Allow the screenshot and the connection the first time. Then open Tracker.</li>
+        </ol>
+        <p class="muted small">Works on a notification, in Notification Center with several at once, or on your bank's payment screen. The text is read on your iPhone. The server keeps only the amounts, names and banks it finds, never the rest of the screen, and deletes them when Tracker picks them up. Money coming in from other people is left out. The same notification sent twice is only logged once.</p>
+      </details>
+      <div class="row-actions"><button class="btn btn-quiet" data-action="applepay-check">Check now</button></div>`;
+  }
+  return `<section class="set-block" id="set-notifications"><h2 class="set-title">Bank notifications</h2>${body}${namesBlock}</section>`;
+}
+
 function applePaySection() {
   const s = S();
   const ap = s.settings.applePay || {};
@@ -140,6 +175,7 @@ export function renderSettings(section) {
   return `<header class="top top-detail"><button class="back" data-action="tab" data-tab="home">Home</button><h1 class="top-title small">Settings</h1><span></span></header>
     ${remindersSection()}
     ${applePaySection()}
+    ${notificationsSection()}
     <section class="set-block" id="set-accounts">
       <h2 class="set-title">Accounts</h2>
       <p class="muted small">The bank accounts and cards your bills are paid from. Bills, By account then shows how much each one needs every month.</p>

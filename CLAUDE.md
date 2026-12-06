@@ -27,6 +27,7 @@ No build step, no framework, no runtime dependencies (Playwright is a dev depend
 | `js/ics.js` | `.ics` builder shared with the push worker |
 | `js/push.js` | Client for the push worker: reminders sync, Apple Pay inbox fetch, encrypted backup upload/restore |
 | `js/applepay.js` | Parses Wallet Shortcut amounts, remembers shop categories (`merchantRules`), turns inbox items into expenses |
+| `js/capture.js` | Bank notification text from Back Tap screenshots: `parseCapture` (also run by the push worker, which stores only its result), `resolveWhen`, own-name matching, `capturesToItems` (transfers, card payments, own-account moves, duplicates) |
 | `js/backup.js` | Passphrase key derivation (PBKDF2 600k), AES-GCM encrypt/decrypt, restore helpers |
 | `js/ui.js` | Escaping, bottom sheets, toasts, delegated `data-action` clicks |
 | `js/forms.js` | Sheets: expense, bill, pay bill, trip, trip expense, new category |
@@ -38,12 +39,14 @@ No build step, no framework, no runtime dependencies (Playwright is a dev depend
 
 ## Data model (`ledger.v1`)
 
-- `settings`: currency, monthlyBudget, theme, remindDays, remindTime, hideAmountsInPush, push {url, deviceId, secret, enabled, lastSync, lastError}, calendarExportedHash, migratedAt, lastBackupAt, applePay {enabled, token, lastFetch, lastError}, cloudBackup {enabled, keyRaw, backupId, lastAt, lastHash, lastError}, monthlySummary (bool), summarySeen ('YYYY-MM'), limitAlerts {'<cat>:<YYYY-MM>': {level 80|100, limit}}
-- `expenses[]`: {id, amount, currency, baseAmount (main currency), category, note, date, billId?, person, createdAt, source? ('applepay'), inboxId?, card?, needsReview?}
+- `settings`: currency, monthlyBudget, theme, remindDays, remindTime, hideAmountsInPush, push {url, deviceId, secret, enabled, lastSync, lastError}, calendarExportedHash, migratedAt, lastBackupAt, applePay {enabled, token, lastFetch, lastError}, cloudBackup {enabled, keyRaw, backupId, lastAt, lastHash, lastError}, monthlySummary (bool), summarySeen ('YYYY-MM'), ownNames [names banks show for the user], limitAlerts {'<cat>:<YYYY-MM>': {level 80|100, limit}}
+- `expenses[]`: {id, amount, currency, baseAmount (main currency), category, note, date, billId?, person, createdAt, source? ('applepay'|'transfer'|'card'|'close'), inboxId?, card?, needsReview?, payee? (transfers), purpose?, bank?}. Transfers and card payments from notifications are checked one by one (`store.toCheck()`, `checkPaymentSheet`); Apple Pay ones by shop (`reviewCount`, `reviewSheet`)
 - `merchantRules`: {shopKey: categoryId, '*firstword': categoryId}
 - `bills[]`: {id, name, amount, currency, category, frequency (weekly|biweekly|monthly|quarterly|semiannual|yearly|once), anchorDay, startDate, nextDue, endDate, endMode, remindDays, autopay, active, notes, accountId, variable, priceChanges[{date, from, to}], history[{due, paidOn, expenseId, amount} | {due, skipped}]}. For `variable` bills use `store.billAmount(bill)` (average of last 3 payments) for any expected amount, and `store.suggestedAmount(bill)` (last payment) to prefill Paid. Autopay logs variable bills with `expense.amountEstimated` to confirm.
 - Close the month: `store.closeMonth(key, realTotal)` adds/updates/removes one expense `{category: 'unlogged', source: 'close', closeMonth}`. `unlogged` is a system category (`kind: 'system'`, added on load, hidden from pickers).
 - `trips[]`: {id, name, destination, startDate, endDate, budget, currency, people[], countInMonthly, closed, savings? {target, monthly (0 = worked out), remind, day, deposits[{id, amount, date}]}} (savings in the main currency; `store.tripSavings(trip)`)
+- `moves[]`: {id, amount, currency, from, to (accountIds or null), fromBank, toBank, date, note}: money between the user's own accounts, listed in Activity, never counted.
+- `captureLog[]`: {kind, amount, currency, name, bank, at (ms), tol (minutes), status ('logged'|'own'|'incoming'|'dismissed'|'duplicate'), ref}: 120 days of notifications already read, to skip repeats and pair transfers.
 - `limits`: {categoryId: monthly amount in main currency}. `store.limitStatus(key)`, `store.newLimitAlerts()` (called from the subscriber in `app.js`; shown with `ui.notice()`, never replacing a toast)
 - `tripExpenses[]`: {id, tripId, amount, currency, tripAmount (trip currency), baseAmount (main currency), category (t-*), note, date, payer, split, countInMonthly}
 - `categories[]`: {id, name, icon, kind, custom?, aliases?}
@@ -78,6 +81,8 @@ Month "spent" = expenses in the month + trip expenses with `countInMonthly`.
 3. Push worker: the phone sends `reminderSchedule()` (100 days) on every change and on open; cron every 15 min sends due items. Optional webcal feed at `/cal/<id>.ics`.
 
 ## Apple Pay logging and cloud backup
+
+- Bank notifications: a Back Tap Shortcut (Take Screenshot, Extract Text from Image, POST `{text}` to the same `/in/<deviceId>/<token>`). The worker runs `parseCapture` and stores only `{entries, receivedAt}`; it replies in plain text ("Sent 2 payments to Tracker"). The app applies them with `store.applyCaptures`. iOS cannot read other apps' notifications directly, so there is no fully automatic route without SMS or email from the bank.
 
 - A Wallet "Transaction" Shortcut automation POSTs {amount, merchant, card} to `/in/<deviceId>/<token>` (write-only). The app fetches `/inbox` on every open, adds the payments, then acks them. Unknown shops get `needsReview` and show on Home as "to check".
 - Cloud backup: passphrase -> PBKDF2 -> AES key + backup id. Ciphertext only on the server (`PUT/GET /backup/<id>`, latest + previous). Auto backup on open, at most daily, only when `dataHash` changed. Restore needs only the passphrase.
