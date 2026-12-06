@@ -126,7 +126,7 @@ export function resolveWhen(when, seen) {
 
 export const nameKey = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
 
-// "OLUWAFEMI OLADAPO" is the same person as "Oluwafemi Olajide Oladapo": every word of
+// "ADA BELLO" is the same person as "Ada Okafor Bello": every word of
 // the shorter name is in the longer one (and at least two words, so a shared surname alone never matches).
 export function sameName(a, b) {
   const x = nameKey(a).split(' ').filter(Boolean), y = nameKey(b).split(' ').filter(Boolean);

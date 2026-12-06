@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.7.1 (2026-12-06)
+- Code comment and a server test use made-up names. No change to how the app works.
+
 ## 1.7.0 (2026-12-06)
 - Bank notifications: a Back Tap Shortcut screenshots the screen (a notification, Notification Center or the bank's payment screen) and sends the text. The push server keeps only the payments it finds (amount, name, bank, time), never the rest of the screen.
 - Transfers to other people are added as spending right away and listed under "To check" on Home. Confirm each with a category and what it was for (earlier notes for the same person are offered), or dismiss it.
