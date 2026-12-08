@@ -101,6 +101,7 @@ export function expenseSheet(existing = null, { tripId } = {}) {
         <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
       </header>
       ${trip && !existing ? `<button type="button" class="trip-switch" data-to-trip>Spending on ${esc(trip.name)}? <b>Add to trip</b></button>` : ''}
+      ${!existing ? '<button type="button" class="trip-switch transfer-switch" data-to-transfer>Sent money from your bank? <b>Log a transfer</b></button>' : ''}
       <div class="amount-field">
         <input name="amount" type="text" inputmode="decimal" placeholder="0" value="${e.amount || ''}" autocomplete="off" ${existing ? '' : 'autofocus'} aria-label="Amount">
         ${currencySelect('currency', e.currency)}
@@ -126,6 +127,11 @@ export function expenseSheet(existing = null, { tripId } = {}) {
       if (existing && existing.currency !== s.settings.currency && existing.baseAmount) {
         sheet.querySelector('.convert input').value = rateText(existing.baseAmount / existing.amount);
       }
+      sheet.querySelector('[data-to-transfer]')?.addEventListener('click', () => {
+        const amount = parseAmount(form.amount.value);
+        closeSheet();
+        setTimeout(() => transferSheet({ amount: amount > 0 ? amount : '' }), 280);
+      });
       sheet.querySelector('[data-to-trip]')?.addEventListener('click', () => {
         const amount = form.amount.value;
         closeSheet();
@@ -1025,6 +1031,88 @@ export function moveSheet(m) {
         store.saveMove({ id: m.id, note: form.note.value.trim(), ...(s.accounts.length ? { from: val('from'), to: val('to') } : {}) });
         closeSheet();
         toast('Changes saved');
+      });
+    },
+  });
+}
+
+// ---------- a transfer logged by hand (when Back Tap was missed)
+
+export function transferSheet({ amount = '' } = {}) {
+  const s = S();
+  const c = s.settings.currency;
+  const cats = store.categoriesByUse();
+  const first = cats.slice(0, 8), rest = cats.slice(8);
+  const payees = store.recentPayees();
+  const acct = (name, sel) => `<div class="chip-row">${chip(name, '', 'Not set', !sel)}${s.accounts.map((a) => chip(name, a.id, esc(a.name), a.id === sel)).join('')}</div>`;
+  openSheet(`<form class="sheet-body" novalidate>
+      <header class="sheet-head"><h2 class="sheet-title">Log a transfer</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></header>
+      <div class="amount-field">
+        <input name="amount" type="text" inputmode="decimal" placeholder="0" value="${amount}" autocomplete="off" ${amount ? "" : "autofocus"} aria-label="Amount">
+        <span class="cur-fixed">${c}</span>
+      </div>
+      <div class="segmented" role="radiogroup" aria-label="Who it went to">
+        <label><input type="radio" name="kind" value="other" checked><span>To someone else</span></label>
+        <label><input type="radio" name="kind" value="own"><span>Between my accounts</span></label>
+      </div>
+      <div data-other>
+        <label class="field"><span>To</span><input name="payee" class="input" list="payee-list" maxlength="80" placeholder="Name of the person or company" autocomplete="off"></label>
+        <datalist id="payee-list">${payees.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
+        ${payees.length ? `<div class="chip-row payee-chips">${payees.slice(0, 4).map((p) => `<button type="button" class="chip-btn" data-payee="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : ''}
+        <label class="field"><span>What was it for?</span><input name="purpose" class="input" maxlength="120" placeholder="e.g. Rent for December, dinner share"></label>
+        <div class="field-label">Category</div>
+        ${categoryGrid(first, '')}
+        ${rest.length ? `<details class="more-cats"><summary>More categories</summary>${categoryGrid(rest, '')}</details>` : ''}
+        ${s.accounts.length ? `<div class="field-label">Paid from</div>${acct('accountId', s.settings.lastExpenseAccountId)}` : ''}
+      </div>
+      <div data-own hidden>
+        <p class="muted small">Not counted as spending.</p>
+        ${s.accounts.length ? `<div class="field-label">From</div>${acct('from', null)}<div class="field-label">To</div>${acct('to', null)}` : ''}
+        <input name="note" class="input" placeholder="Note (optional)" maxlength="120">
+      </div>
+      ${dateChips('date', today())}
+      <p class="form-error" role="alert"></p>
+      <div class="sheet-foot"><button class="btn btn-primary btn-wide" data-submit>Log transfer</button></div>
+    </form>`, {
+    tall: true,
+    onMount(sheet) {
+      const form = sheet.querySelector('form');
+      wireDateChips(sheet, 'date');
+      const own = () => form.querySelector('input[name="kind"]:checked').value === 'own';
+      const sync = () => {
+        sheet.querySelector('[data-other]').hidden = own();
+        sheet.querySelector('[data-own]').hidden = !own();
+        sheet.querySelector('[data-submit]').textContent = own() ? 'Save move' : 'Log transfer';
+      };
+      form.querySelectorAll('input[name="kind"]').forEach((r) => r.addEventListener('change', sync));
+      // Picking someone fills in the category used for them last time.
+      const fillCategory = () => {
+        const cat = store.categoryForPayee(form.payee.value);
+        const input = cat && form.querySelector(`input[name="category"][value="${CSS.escape(cat)}"]`);
+        if (input && !form.querySelector('input[name="category"]:checked')) { input.checked = true; input.closest('details')?.setAttribute('open', ''); }
+      };
+      form.payee.addEventListener('change', fillCategory);
+      sheet.querySelectorAll('[data-payee]').forEach((b) => b.addEventListener('click', () => { form.payee.value = b.dataset.payee; fillCategory(); form.purpose.focus(); }));
+      form.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        const err = sheet.querySelector('.form-error');
+        const value = parseAmount(form.amount.value);
+        if (!(value > 0)) { err.textContent = 'Enter an amount above zero.'; form.amount.focus(); return; }
+        const date = form.date.value || today();
+        const pick = (n) => form.querySelector(`input[name="${n}"]:checked`)?.value || null;
+        if (own()) {
+          store.addMove({ amount: value, currency: c, from: pick('from'), to: pick('to'), date, note: form.note.value });
+          haptic(); closeSheet();
+          toast(`Saved ${fmt(value, c)} moved between your accounts`);
+          return;
+        }
+        const payee = form.payee.value.trim();
+        if (!payee) { err.textContent = 'Enter who you sent it to.'; form.payee.focus(); return; }
+        const category = pick('category');
+        if (!category) { err.textContent = 'Pick a category.'; return; }
+        store.addManualTransfer({ amount: value, currency: c, payee, purpose: form.purpose.value, category, accountId: pick('accountId'), date });
+        haptic(); closeSheet();
+        toast(`Logged ${fmt(value, c)} to ${payee}`);
       });
     },
   });

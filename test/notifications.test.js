@@ -78,3 +78,28 @@ test('a transfer that matches a bill marks the bill paid instead of logging twic
   assert.equal(store.getState().bills.find((b) => b.id === bill.id).nextDue, '2027-01-10');
   assert.equal(store.billForPayment({ ...e, amount: 12, payee: 'Someone', date: '2026-12-09' }), null);
 });
+
+test('transfers logged by hand: a later screenshot of the same one is not counted twice', () => {
+  const swed = store.accountForBank('Swedbank');
+  const e = store.addManualTransfer({ amount: 75, currency: 'EUR', payee: 'Tomas Bello', purpose: 'Concert tickets', category: 'fun', accountId: swed, date: '2026-12-10' });
+  assert.deepEqual([e.note, e.payee, e.source, e.manual, e.needsReview], ['Concert tickets', 'Tomas Bello', 'transfer', true, undefined]);
+  assert.equal(store.categoryForPayee('TOMAS BELLO'), 'fun');
+  assert.ok(store.recentPayees().includes('Tomas Bello'));
+  const before = store.getState().expenses.length;
+  const c = store.applyCaptures([cap('Notification from Swedbank\nYesterday 19:40\n75 EUR has been sent to TOMAS BELLO.', '2026-12-11T09:00:00Z', 'm1')]);
+  assert.equal(c.duplicates, 1);
+  assert.equal(store.getState().expenses.length, before);
+  assert.ok(store.getState().expenses.find((x) => x.id === e.id).claimed);
+  // A second, real transfer of the same amount is still logged.
+  const c2 = store.applyCaptures([cap('Notification from Swedbank\nnow\n75 EUR has been sent to TOMAS BELLO.', '2026-12-11T15:00:00Z', 'm2')]);
+  assert.equal(c2.payments, 1);
+
+  // A move logged by hand absorbs both halves of the same transfer.
+  const mv = store.addMove({ amount: 300, currency: 'EUR', from: swed, to: null, date: '2026-12-12', note: 'Savings' });
+  assert.equal(mv.manual, true);
+  const moves = store.getState().moves.length;
+  const c3 = store.applyCaptures([cap('Transfer sent\n1h ago\nYou sent €300 to Someone Misread. It will arrive in seconds\nNotification from Swedbank\n1h ago\n300 EUR received from Someone Misread.', '2026-12-12T12:00:00Z', 'm3')]);
+  assert.equal(c3.duplicates, 2);
+  assert.equal(store.getState().moves.length, moves);
+  assert.deepEqual(store.getState().moves.find((m) => m.id === mv.id).claimed, { in: true, out: true });
+});

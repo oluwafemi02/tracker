@@ -72,7 +72,7 @@ test.describe('Trips', () => {
     await boot(page, { state: lisbon() });
     await page.locator('.fab').click();
     await sheet(page).locator('input[name="amount"]').fill('12');
-    await sheet(page).locator('.trip-switch').click();
+    await sheet(page).locator('.trip-switch:not(.transfer-switch)').click();
     const s = sheet(page);
     await expect(s.locator('.sheet-title')).toHaveText('Lisbon');
     await expect(s.locator('input[name="amount"]')).toHaveValue('12');

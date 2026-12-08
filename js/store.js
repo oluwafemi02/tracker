@@ -872,6 +872,8 @@ export function applyCaptures(items, { rate = () => null } = {}) {
   update((s) => {
     // Transfers waiting to be checked that turned out to be your own money.
     if (res.removeExpenses.length) s.expenses = s.expenses.filter((e) => !res.removeExpenses.includes(e.id) || !e.needsReview);
+    // Transfers you logged by hand that a screenshot has now confirmed.
+    for (const e of s.expenses) if (res.claimExpenses.includes(e.id)) e.claimed = true;
     s.expenses.push(...res.expenses);
     for (const mv of res.movesUpdated) { const i = s.moves.findIndex((x) => x.id === mv.id); if (i >= 0) s.moves[i] = mv; }
     s.moves.push(...res.moves);
@@ -989,3 +991,44 @@ export function setOwnNames(names) {
 }
 
 export { sameName };
+
+// ---------- transfers logged by hand
+
+// People you've sent money to, most recent first (not your own names).
+export function recentPayees() {
+  const out = [];
+  for (const e of [...state.expenses].sort((a, b) => (a.date < b.date ? 1 : -1))) {
+    if (!e.payee || isOwnName(e.payee, state.settings.ownNames) || out.some((p) => sameName(p, e.payee))) continue;
+    out.push(e.payee);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+// A transfer to someone else, logged by hand: spending, with who it went to and what for.
+export function addManualTransfer({ amount, currency, baseAmount, payee, purpose = '', category, accountId = null, date }) {
+  const name = payee.replace(/\s+/g, ' ').trim();
+  const e = {
+    id: uid('e'), amount: round2(amount), currency, baseAmount: round2(baseAmount ?? amount), category, note: purpose.trim() || name, payee: name, purpose: purpose.trim(),
+    date: date || today(), billId: null, person: '', source: 'transfer', accountId, manual: true, createdAt: new Date().toISOString(),
+  };
+  update((s) => { s.expenses.push(e); learn(s.merchantRules, name, category); });
+  return e;
+}
+
+// Money moved between your own accounts, logged by hand. Not spending.
+export function addMove({ amount, currency, from = null, to = null, date, note = '' }) {
+  const mv = { id: uid('m'), amount: round2(amount), currency, from, to, fromBank: null, toBank: null, date: date || today(), note: note.trim(), manual: true, createdAt: new Date().toISOString() };
+  update((s) => {
+    s.moves.push(mv);
+    if (to) s.settings.transfersDone[`${to}:${mv.date.slice(0, 7)}`] = s.settings.transfersDone[`${to}:${mv.date.slice(0, 7)}`] || Date.now();
+  });
+  return mv;
+}
+
+// The category last used for this person, if any.
+export function categoryForPayee(name) {
+  if (!name?.trim()) return null;
+  const e = [...state.expenses].reverse().find((x) => x.payee && sameName(x.payee, name) && x.category && !x.needsReview);
+  return e?.category || null;
+}

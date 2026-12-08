@@ -178,7 +178,7 @@ const pairs = (out, inn) => out.amount === inn.amount && out.currency === inn.cu
  */
 export function capturesToItems(items, ctx) {
   const { main = 'EUR', rules = {}, ownNames = [], log = [], expenses = [], moves = [], rate = () => null, uid, accountForBank = () => null } = ctx;
-  const out = { expenses: [], removeExpenses: [], moves: [], movesUpdated: [], log: [], ownNames: [], transfersDone: [], counts: { payments: 0, cards: 0, moved: 0, incoming: 0, duplicates: 0, unread: 0 } };
+  const out = { expenses: [], removeExpenses: [], claimExpenses: [], moves: [], movesUpdated: [], log: [], ownNames: [], transfersDone: [], counts: { payments: 0, cards: 0, moved: 0, incoming: 0, duplicates: 0, unread: 0 } };
   const own = [...ownNames];
   const learnOwn = (n) => { if (n && !isOwnName(n, own)) { own.push(n); out.ownNames.push(n); } };
   const allMoves = moves.map((mv) => ({ ...mv }));
@@ -212,6 +212,22 @@ export function capturesToItems(items, ctx) {
         out.expenses.push(exp);
         entry.status = 'logged'; entry.ref = exp.id;
         out.counts.cards++;
+        continue;
+      }
+
+      // Logged by hand already? A transfer to the same person, or a move, within a day.
+      const dayApart = (d) => Math.abs(new Date(d) - new Date(date)) <= 86400e3;
+      if (e.kind === 'out') {
+        const hand = expenses.find((x) => x.manual && !x.claimed && !out.claimExpenses.includes(x.id) && x.source === 'transfer' && x.amount === e.amount && x.currency === e.currency && x.payee && sameName(x.payee, e.name) && dayApart(x.date));
+        if (hand) { entry.status = 'logged'; entry.ref = hand.id; out.claimExpenses.push(hand.id); out.counts.duplicates++; continue; }
+      }
+      const handMove = allMoves.find((mv) => mv.manual && !mv.claimed?.[e.kind] && mv.amount === e.amount && mv.currency === e.currency && dayApart(mv.date)
+        && (e.kind === 'in' || isOwnName(e.name, own) || !own.length));
+      if (handMove) {
+        handMove.claimed = { ...(handMove.claimed || {}), [e.kind]: true };
+        if (!out.movesUpdated.includes(handMove)) out.movesUpdated.push(handMove);
+        entry.status = 'own'; entry.ref = handMove.id;
+        out.counts.duplicates++;
         continue;
       }
 

@@ -458,3 +458,7 @@ button.tx-row { width: 100%; border: 0; background: none; text-align: left; font
 .own-names { margin-top: 14px; }
 .inline-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-top: 8px; }
 .purposes .chip-btn { margin-top: 6px; }
+.payee-chips { margin-top: -4px; }
+.payee-chips .chip-btn { margin-top: 6px; }
+form [data-other], form [data-own] { display: grid; gap: 10px; }
+form [data-other][hidden], form [data-own][hidden] { display: none; }

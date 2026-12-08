@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.0 (2026-12-08)
+- Log a transfer by hand when you missed the Back Tap: "Log a transfer" at the top of New expense. To someone else (who, what for, category, account; recent names one tap away) or between your own accounts (not counted as spending).
+- A later screenshot of a transfer or move you already logged by hand is recognised and not counted twice.
+
 ## 1.7.2 (2026-12-06)
 - Names read from a screenshot can be a letter or two off, or run together ("AdaPOkafar"). Your own name is now still recognised.
 - Money arriving in a later screenshot pairs with a transfer still waiting under To check, and turns it into a move between your accounts.

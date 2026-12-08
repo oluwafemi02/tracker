@@ -1,5 +1,5 @@
 {
-  "version": "1.7.2",
-  "releaseDate": "2026-12-06",
-  "description": "Log transfers and online card payments from bank notifications with a Back Tap Shortcut; moves between your own accounts are not counted as spending."
+  "version": "1.8.0",
+  "releaseDate": "2026-12-08",
+  "description": "Log a transfer by hand when the Back Tap was missed; later screenshots of it are not counted twice."
 }

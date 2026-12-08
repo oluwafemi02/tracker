@@ -173,4 +173,46 @@ test.describe('Bank notifications', () => {
     await page.goto('./#home');
     await expect(page.locator('.check-block')).toHaveCount(0);
   });
+
+  test('missed the Back Tap: log a transfer by hand, and a later screenshot of it is not counted twice', async ({ page }) => {
+    const server = fakeServer();
+    await server.setup(page);
+    await boot(page, { state: connected(), standalone: true });
+    await page.locator('.fab').click();
+    await sheet(page).locator('input[name="amount"]').fill('75');
+    await sheet(page).getByRole('button', { name: /Log a transfer/ }).click();
+    const t = page.locator('.sheet-wrap.open .sheet', { has: page.locator('.sheet-title', { hasText: 'Log a transfer' }) });
+    await expect(t.locator('input[name="amount"]')).toHaveValue('75');
+    await t.locator('input[name="payee"]').fill('Tomas Bello');
+    await t.locator('input[name="purpose"]').fill('Concert tickets');
+    await t.locator('label.chip[data-cat]', { hasText: 'Dining' }).click();
+    await t.locator('input[name="accountId"][value="swed"]').check({ force: true });
+    await t.getByRole('button', { name: 'Log transfer' }).click();
+    await expectToast(page, 'Logged €75.00 to Tomas Bello');
+    let st = await getState(page);
+    expect(st.expenses.map((e) => [e.amount, e.note, e.payee, e.category, e.accountId, e.source])).toEqual([[75, 'Concert tickets', 'Tomas Bello', 'dining', 'swed', 'transfer']]);
+
+    // Between my own accounts: not spending.
+    await page.locator('.fab').click();
+    await sheet(page).getByRole('button', { name: /Log a transfer/ }).click();
+    await expect(t.locator('input[name="amount"]')).toBeFocused();
+    await t.locator('input[name="amount"]').fill('200');
+    await t.getByText('Between my accounts').click();
+    await t.locator('input[name="from"][value="swed"]').check({ force: true });
+    await t.locator('input[name="to"][value="rev"]').check({ force: true });
+    await t.getByRole('button', { name: 'Save move' }).click();
+    await expectToast(page, 'Saved €200.00 moved between your accounts');
+    st = await getState(page);
+    expect(st.moves.map((m) => [m.amount, m.from, m.to, m.manual])).toEqual([[200, 'swed', 'rev', true]]);
+    expect(st.settings.transfersDone['rev:2026-11']).toBeTruthy();
+
+    // Back Tap later on the same two notifications: nothing new.
+    await server.screenshot('Notification from Swedbank\n1h ago\n75 EUR has been sent to TOMAS BELLO.\nNotification from Swedbank\n1h ago\n200 EUR has been sent to SOMEONE MISREAD.');
+    await page.goto('./#settings/notifications');
+    await page.locator('#set-notifications').getByRole('button', { name: 'Check now' }).click();
+    await expectToast(page, 'From your screenshots: 2 already logged');
+    st = await getState(page);
+    expect(st.expenses.length).toBe(1);
+    expect(st.moves.length).toBe(1);
+  });
 });
