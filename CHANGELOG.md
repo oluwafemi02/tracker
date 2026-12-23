@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.1 (2026-12-23)
+- Over budget: clearer that it can be split. Home has "Split it between several", the sheet says to tick every source that applies, and it shows the split as you type.
+- Add several savings or cards, and several people, for the same month. Each has its own amount, payback and months.
+- The cursor no longer jumps to the first box when you start typing in another one right after a sheet opens.
+
 ## 1.9.0 (2026-12-23)
 - Going over budget: Home asks where the extra money is coming from. Next month's budget, savings or a card (to put back or not), someone you pay back, or let it go. Pick one, or split the amount.
 - What has to be given back comes off the next month's budget, or is spread over 2 or 3 months. The sheet shows what next month looks like before you save, and says when it is tight.

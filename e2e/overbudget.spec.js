@@ -132,6 +132,51 @@ test.describe('Over budget', () => {
     expect((await getState(page)).overs[0].parts.map((p) => p.kind)).toEqual(['none']);
   });
 
+  test('split between everything, with two savings and two people', async ({ page }) => {
+    await boot(page, { state: over({ expenses: [{ amount: 2400, date: '2026-11-10', category: 'rent' }] }), now: DEC });
+    await page.locator('.over-card').getByRole('button', { name: 'Split it between several' }).click();
+    const s = sheet(page);
+    await expect(s.locator('input[name="src"]:checked')).toHaveCount(0);
+    for (const k of ['next', 'savings', 'person', 'none']) await pick(s, k);
+    await expect(s.locator('[data-sum]')).toContainText('€400.00 left to split');
+    await s.locator('input[name="name-savings"]').fill('Emergency fund');
+    await s.locator('input[name="amount-savings"]').fill('100');
+    await s.getByRole('button', { name: '+ Add another savings or card' }).click();
+    await s.locator('input[name="name-savings-2"]').fill('Side savings');
+    await s.locator('input[name="amount-savings-2"]').fill('80');
+    await s.locator('[data-src="savings-2"] label.toggle').click();
+    await s.locator('input[name="name-person"]').fill('Tomas Bello');
+    await s.locator('input[name="amount-person"]').fill('70');
+    await s.getByRole('button', { name: '+ Add another person' }).click();
+    await s.locator('input[name="name-person-2"]').fill('Ada Bello');
+    await s.locator('input[name="amount-person-2"]').fill('50');
+    await s.locator('input[name="amount-none"]').fill('20');
+    await expect(s.locator('input[name="amount-next"]')).toHaveAttribute('placeholder', 'The rest, €80.00');
+    await expect(s.locator('[data-sum]')).toHaveText('€80.00 from December, €100.00 from Emergency fund, €80.00 from Side savings, €70.00 from Tomas Bello, €50.00 from Ada Bello, €20.00 let go');
+    // Back in December: 80 + 100 + 70 + 50. Side savings and the 20 let go carry nothing.
+    await expect(s.locator('[data-plan]')).toContainText('€300.00 back, €1,700.00 to use');
+    await s.getByRole('button', { name: 'Save', exact: true }).click();
+    await expectToast(page, 'Saved');
+    await expect(page.locator('.sheet-wrap')).toHaveCount(0);
+    await expect(page.locator('.hero-amount')).toHaveText('€1,700.00');
+    await expect(page.locator('.debt-row .tx-title')).toHaveText(['Emergency fund', 'Tomas Bello', 'Ada Bello']);
+
+    // Pay one person, then change the split: the payment stays with the right person.
+    await page.locator('.debt-row', { hasText: 'Ada Bello' }).getByRole('button', { name: 'Pay back' }).click();
+    await sheet(page).getByRole('button', { name: 'Mark as paid back' }).click();
+    await expectToast(page, 'Ada Bello is fully paid back');
+    await expect(page.locator('.sheet-wrap')).toHaveCount(0);
+    await page.locator('.hero-payback .link-btn').click();
+    await expect(sheet(page).locator('input[name="name-person-2"]')).toHaveValue('Ada Bello');
+    await expect(sheet(page).locator('[data-src="person-2"] [data-drop]')).toHaveCount(0);
+    await sheet(page).locator('[data-src="savings-2"] [data-drop]').click();
+    await sheet(page).getByRole('button', { name: 'Save', exact: true }).click();
+    await expectToast(page, 'Saved');
+    const parts = (await getState(page)).overs[0].parts;
+    expect(parts.map((p) => [p.kind, p.name, p.amount, p.paid.length])).toEqual([['next', '', null, 0], ['savings', 'Emergency fund', 100, 0], ['person', 'Tomas Bello', 70, 0], ['person', 'Ada Bello', 50, 1], ['none', '', 20, 0]]);
+    await expect(page.locator('.hero-amount')).toHaveText('€1,620.00');
+  });
+
   test('payback reminders go to the push server', async ({ page }) => {
     await boot(page, { state: over({}, plan([{ kind: 'person', name: 'Tomas Bello', months: 2, day: 5 }])), now: DEC });
     const items = await page.evaluate(async () => (await import('./js/reminders.js')).reminderSchedule());

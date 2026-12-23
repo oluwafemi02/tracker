@@ -186,7 +186,7 @@ test.describe('Bank notifications', () => {
     await t.locator('input[name="payee"]').fill('Tomas Bello');
     await t.locator('input[name="purpose"]').fill('Concert tickets');
     await t.locator('label.chip[data-cat]', { hasText: 'Dining' }).click();
-    await t.locator('input[name="accountId"][value="swed"]').check({ force: true });
+    await t.locator('label.chip', { has: page.locator('input[name="accountId"][value="swed"]') }).click();
     await t.getByRole('button', { name: 'Log transfer' }).click();
     await expectToast(page, 'Logged €75.00 to Tomas Bello');
     let st = await getState(page);
@@ -198,8 +198,8 @@ test.describe('Bank notifications', () => {
     await expect(t.locator('input[name="amount"]')).toBeFocused();
     await t.locator('input[name="amount"]').fill('200');
     await t.getByText('Between my accounts').click();
-    await t.locator('input[name="from"][value="swed"]').check({ force: true });
-    await t.locator('input[name="to"][value="rev"]').check({ force: true });
+    await t.locator('label.chip', { has: page.locator('input[name="from"][value="swed"]') }).click();
+    await t.locator('label.chip', { has: page.locator('input[name="to"][value="rev"]') }).click();
     await t.getByRole('button', { name: 'Save move' }).click();
     await expectToast(page, 'Saved €200.00 moved between your accounts');
     st = await getState(page);

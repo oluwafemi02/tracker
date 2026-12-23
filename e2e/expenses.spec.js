@@ -157,4 +157,12 @@ test.describe('Expenses', () => {
     await page.keyboard.press('Escape');
     await expect(page.locator('.sheet-wrap')).toHaveCount(0);
   });
+
+  test('the cursor does not jump if I start on another box right away', async ({ page }) => {
+    await boot(page, {});
+    await page.locator('.fab').click();
+    await page.locator('.sheet input[name="note"]').evaluate((el) => el.focus());
+    await page.waitForTimeout(400);
+    await expect(page.locator('.sheet input[name="note"]')).toBeFocused();
+  });
 });

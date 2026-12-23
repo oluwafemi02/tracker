@@ -56,7 +56,8 @@ export function openSheet(html, { onMount, onClose, tall } = {}) {
   });
   onMount?.(sheet);
   const focusable = sheet.querySelector('[autofocus]');
-  if (focusable) setTimeout(() => focusable.focus({ preventScroll: true }), 260);
+  // Not if another box is already being used: the cursor must never jump while typing.
+  if (focusable) setTimeout(() => { if (!sheet.contains(document.activeElement)) focusable.focus({ preventScroll: true }); }, 260);
   return sheet;
 }
 

@@ -409,13 +409,25 @@ export function overStreak(key, t = today()) {
   return n;
 }
 
+// Pairs edited parts with the saved ones, by id, so what was already paid back stays with
+// its source. A part without an id takes the saved one of the same kind, if there is just one.
+function savedParts(old, parts) {
+  const saved = old?.parts || [];
+  return parts.map((p) => {
+    if (p.id) return saved.find((x) => x.id === p.id);
+    const same = saved.filter((x) => x.kind === p.kind);
+    return same.length === 1 && !parts.some((q) => q !== p && (q.id === same[0].id || q.kind === p.kind)) ? same[0] : undefined;
+  });
+}
+
 export function saveOverPlan(month, parts) {
   update((s) => {
     const old = s.overs.find((p) => p.month === month);
+    const saved = savedParts(old, parts);
     const next = {
       month, createdAt: old?.createdAt || new Date().toISOString(),
-      parts: parts.map((p) => {
-        const before = old?.parts.find((x) => x.kind === p.kind);
+      parts: parts.map((p, i) => {
+        const before = saved[i];
         return { id: before?.id || uid('o'), kind: p.kind, amount: p.amount ?? null, name: (p.name || '').trim(), accountId: p.accountId || null, repay: !!p.repay, months: Number(p.months) || 1, day: Number(p.day) || 0, paid: before?.paid || [] };
       }),
     };
@@ -430,7 +442,8 @@ export function removeOverPlan(month) {
 // What the month after looks like with this plan: shown before saving.
 export function previewOver(month, parts, t = today()) {
   const old = (state.overs || []).find((p) => p.month === month);
-  const plan = { month, parts: parts.map((p) => ({ ...p, paid: old?.parts.find((x) => x.kind === p.kind)?.paid || [] })) };
+  const saved = savedParts(old, parts);
+  const plan = { month, parts: parts.map((p, i) => ({ ...p, paid: saved[i]?.paid || [] })) };
   const led = overLedger(t, [...(state.overs || []).filter((p) => p.month !== month), plan]);
   const now = monthKey(t);
   const key = shiftMonth(month, 1) > now ? shiftMonth(month, 1) : now;

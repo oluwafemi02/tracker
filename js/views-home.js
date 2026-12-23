@@ -126,8 +126,9 @@ function overBlock() {
     const opts = [['next', '📅', `${monthName(shiftMonth(key, 1))}’s budget`], ['savings', '🏦', 'Savings or a card'], ['person', '🤝', 'Someone I pay back'], ['none', '👋', 'Let it go']];
     return `<section class="block over-card">
       <h2 class="block-title">${st.plan ? `${fmt(st.uncovered, c)} more to cover in ${name}` : key === now ? `${fmt(st.over, c)} over budget` : `${name} ended ${fmt(st.over, c)} over`}</h2>
-      <p class="muted small">Where ${key === now ? 'is' : 'did'} the extra money ${key === now ? 'coming' : 'come'} from?</p>
+      <p class="muted small">Where ${key === now ? 'is' : 'did'} the extra money ${key === now ? 'coming' : 'come'} from? Pick one, or split it.</p>
       <div class="over-opts">${opts.map(([k, i, l]) => `<button class="over-opt" data-action="cover-over" data-key="${key}" data-kind="${k}"><i aria-hidden="true">${i}</i>${l}</button>`).join('')}</div>
+      <button class="btn btn-quiet btn-wide over-split" data-action="cover-over" data-key="${key}">Split it between several</button>
     </section>`;
   }).join('');
 }

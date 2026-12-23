@@ -1146,41 +1146,47 @@ export function coverSheet(month, preset = null) {
   const s = S();
   const c = s.settings.currency;
   const st = store.overStatus(month);
-  const parts = st.plan?.parts || [];
-  const get = (kind) => parts.find((p) => p.kind === kind);
-  const on = (kind) => !!get(kind) || (preset === kind);
-  const paid = (kind) => (get(kind)?.paid || []).length > 0;
+  const saved = st.plan?.parts || [];
   const nextMonth = shiftMonth(month, 1);
   const current = month === monthKey(today());
   const streak = store.overStreak(month);
-  const months = (kind) => `<div class="field-label">${kind === 'next' ? 'Take it over' : 'Pay it back over'}</div>
-    <div class="chip-row">${[1, 2, 3].map((n) => chip(`months-${kind}`, n, monthsWord(n), (get(kind)?.months || 1) === n)).join('')}</div>`;
-  const amount = (kind) => `<label class="field" data-amount-for="${kind}"><span>Amount</span><input class="input" name="amount-${kind}" type="text" inputmode="decimal" value="${get(kind)?.fixed ? get(kind).amount : ''}" aria-label="Amount from ${esc(SOURCES.find((x) => x[0] === kind)[1])}"></label>`;
-  const names = (kind) => (kind === 'savings' ? s.accounts.map((a) => a.name) : store.recentPayees().slice(0, 4));
-  const nameField = (kind, label, ph) => `<label class="field"><span>${label}</span><input class="input" name="name-${kind}" maxlength="60" value="${esc(get(kind)?.name || '')}" placeholder="${ph}" autocomplete="off"></label>
-    ${names(kind).length ? `<div class="chip-row payee-chips">${names(kind).map((n) => `<button type="button" class="chip-btn" data-name-for="${kind}" data-name="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : ''}`;
-  const more = {
-    next: amount('next') + months('next'),
-    savings: `${nameField('savings', 'Which one?', 'e.g. Emergency fund')}${amount('savings')}
-      <label class="toggle"><input type="checkbox" name="repay" ${get('savings') ? (get('savings').repay ? 'checked' : '') : 'checked'}><span class="toggle-ui"></span><span class="toggle-text"><b>I need to put it back</b><small>Comes off the next budgets until it is refilled</small></span></label>
-      <div data-repay>${months('savings')}</div>`,
-    person: `${nameField('person', 'Who?', 'Name')}${amount('person')}${months('person')}`,
-    none: amount('none'),
+  const many = (kind) => kind === 'savings' || kind === 'person';
+  const names = { savings: s.accounts.map((a) => a.name), person: store.recentPayees().slice(0, 4) };
+
+  // One block per source. Savings and people can have several ("savings", "savings-2", ...).
+  const block = (kind, key, part) => {
+    const months = `<div class="field-label">${kind === 'next' ? 'Take it over' : 'Pay it back over'}</div>
+      <div class="chip-row">${[1, 2, 3].map((n) => chip(`months-${key}`, n, monthsWord(n), (part?.months || 1) === n)).join('')}</div>`;
+    const amount = `<label class="field" data-amount><span>Amount</span><input class="input" name="amount-${key}" type="text" inputmode="decimal" value="${part?.fixed ? part.amount : ''}"></label>`;
+    const name = many(kind) ? `<label class="field"><span>${kind === 'savings' ? 'Which one?' : 'Who?'}</span><input class="input" name="name-${key}" maxlength="60" value="${esc(part?.name || '')}" placeholder="${kind === 'savings' ? 'e.g. Emergency fund' : 'Name'}" autocomplete="off"></label>
+      ${names[kind].length ? `<div class="chip-row payee-chips">${names[kind].map((n) => `<button type="button" class="chip-btn" data-name-for="${key}" data-name="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : ''}` : '';
+    const repay = kind === 'savings' ? `<label class="toggle"><input type="checkbox" name="repay-${key}" ${!part || part.repay ? 'checked' : ''}><span class="toggle-ui"></span><span class="toggle-text"><b>I need to put it back</b><small>Comes off the next budgets until it is refilled</small></span></label>` : '';
+    const paid = part?.paid?.length > 0;
+    return `<div class="cover-src" data-src="${key}" data-kind="${kind}" data-id="${part?.id || ''}" ${paid ? 'data-paid' : ''}>
+      ${name}${amount}${repay}${kind === 'none' ? '' : `<div data-months>${months}</div>`}
+      ${key === kind || paid ? '' : `<button type="button" class="link-btn danger-text" data-drop>Remove this one</button>`}
+    </div>`;
   };
-  const day = parts.find((p) => p.kind === 'person' || p.repay)?.day ?? 1;
+  const blocks = (kind) => {
+    const list = saved.filter((p) => p.kind === kind);
+    return (list.length ? list : [null]).map((p, i) => block(kind, i ? `${kind}-${i + 1}` : kind, p)).join('');
+  };
+  const day = saved.find((p) => p.kind === 'person' || p.repay)?.day ?? 1;
   openSheet(`<form class="sheet-body" novalidate>
       <header class="sheet-head"><h2 class="sheet-title">${st.over > 0 ? `${fmt(st.over, c)} over in ${monthName(month)}` : `${monthName(month)} is back within budget`}</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></header>
-      <p class="muted small">${current ? 'Counts the bills still to come, and follows the month until it ends. ' : ''}Where did the extra money come from? Pick one, or more to split it.</p>
+      <p class="cover-intro">Where did the extra money come from? <b>Tick every one that applies</b> to split it.</p>
+      ${current ? '<p class="muted small">Counts the bills still to come, and follows the month until it ends.</p>' : ''}
       ${streak >= 3 ? `<p class="cover-streak">You have gone over ${streak} months in a row. The budget itself may be too low.</p>` : ''}
-      <div class="cover-list">${SOURCES.map(([kind, title, sub]) => `<div class="cover-opt">
-        <label class="cover-pick"><input type="checkbox" name="src" value="${kind}" ${on(kind) ? 'checked' : ''} ${paid(kind) ? 'data-locked' : ''}><span class="cover-box" aria-hidden="true"></span><span><b>${title}</b><small>${sub(nextMonth)}</small></span></label>
-        <div class="cover-more" data-more="${kind}" hidden>${more[kind]}</div>
+      <div class="cover-list">${SOURCES.map(([kind, title, sub]) => `<div class="cover-opt" data-opt="${kind}">
+        <label class="cover-pick"><input type="checkbox" name="src" value="${kind}" ${saved.some((p) => p.kind === kind) || preset === kind ? 'checked' : ''}><span class="cover-box" aria-hidden="true"></span><span><b>${title}</b><small>${sub(nextMonth)}</small></span></label>
+        <div class="cover-more" hidden><div class="cover-srcs">${blocks(kind)}</div>${many(kind) ? `<button type="button" class="link-btn" data-add="${kind}">${kind === 'savings' ? '+ Add another savings or card' : '+ Add another person'}</button>` : ''}</div>
       </div>`).join('')}</div>
       <label class="field" data-remind hidden><span>Remind me to pay it back</span><select name="day" class="input"><option value="0" ${day === 0 ? 'selected' : ''}>No reminder</option>${Array.from({ length: 28 }, (_, i) => i + 1).map((d) => `<option value="${d}" ${day === d ? 'selected' : ''}>On the ${ord(d)} of the month</option>`).join('')}</select></label>
+      <p class="cover-sum" data-sum aria-live="polite"></p>
       <p class="schedule-summary" data-plan aria-live="polite"></p>
       <p class="form-error" role="alert"></p>
       <div class="sheet-foot">
-        ${st.plan && !parts.some((p) => p.paid.length) ? '<button type="button" class="btn btn-quiet danger-text" data-clear>Undo choice</button>' : ''}
+        ${st.plan && !saved.some((p) => p.paid.length) ? '<button type="button" class="btn btn-quiet danger-text" data-clear>Undo choice</button>' : ''}
         <button class="btn btn-primary btn-wide">Save</button>
       </div>
     </form>`, {
@@ -1189,47 +1195,74 @@ export function coverSheet(month, preset = null) {
       const form = sheet.querySelector('form');
       const err = sheet.querySelector('.form-error');
       const plan = sheet.querySelector('[data-plan]');
-      const picked = () => [...form.querySelectorAll('input[name="src"]:checked')].map((i) => i.value);
+      const sumEl = sheet.querySelector('[data-sum]');
       const field = (n) => form.querySelector(`[name="${n}"]`);
-      const read = () => picked().map((kind) => {
-        const raw = picked().length > 1 || kind === 'savings' || kind === 'person' ? field(`amount-${kind}`).value.trim() : '';
-        const name = field(`name-${kind}`)?.value.trim() || '';
-        const repay = kind === 'savings' && field('repay').checked;
-        return {
-          kind, amount: raw ? parseAmount(raw) : null, bad: !!raw && !(parseAmount(raw) > 0), name, repay,
-          accountId: kind === 'savings' ? s.accounts.find((a) => a.name.toLowerCase() === name.toLowerCase())?.id || null : null,
-          months: Number(form.querySelector(`input[name="months-${kind}"]:checked`)?.value) || 1,
-          day: kind === 'person' || repay ? Number(form.day.value) : 0,
-        };
-      });
+      const pickedKinds = () => [...form.querySelectorAll('input[name="src"]:checked')].map((i) => i.value);
+      const pickedBlocks = () => pickedKinds().flatMap((k) => [...sheet.querySelectorAll(`.cover-src[data-kind="${k}"]`)]);
+      const label = (p) => (p.kind === 'next' ? monthName(nextMonth) : p.kind === 'none' ? 'let go' : p.name || (p.kind === 'savings' ? 'savings' : 'someone'));
+      const read = () => {
+        const list = pickedBlocks();
+        return list.map((el) => {
+          const key = el.dataset.src, kind = el.dataset.kind;
+          const raw = list.length > 1 || many(kind) ? field(`amount-${key}`).value.trim() : '';
+          const name = field(`name-${key}`)?.value.trim() || '';
+          const repay = kind === 'savings' && field(`repay-${key}`).checked;
+          return {
+            id: el.dataset.id || undefined, kind, amount: raw ? parseAmount(raw) : null, bad: !!raw && !(parseAmount(raw) > 0), name, repay,
+            accountId: kind === 'savings' ? s.accounts.find((a) => a.name.toLowerCase() === name.toLowerCase())?.id || null : null,
+            months: Number(form.querySelector(`input[name="months-${key}"]:checked`)?.value) || 1,
+            day: kind === 'person' || repay ? Number(form.day.value) : 0,
+          };
+        });
+      };
       const sync = () => {
-        const src = picked();
-        for (const [kind] of SOURCES) {
-          sheet.querySelector(`[data-more="${kind}"]`).hidden = !src.includes(kind) || (kind === 'none' && src.length < 2);
-          sheet.querySelector(`[data-amount-for="${kind}"]`).hidden = src.length < 2 && (kind === 'next' || kind === 'none');
-          field(`amount-${kind}`).placeholder = src.length > 1 ? 'The rest' : `All of it, ${fmt(st.over, c)}`;
-        }
-        sheet.querySelector('[data-repay]').hidden = !field('repay').checked;
+        const kinds = pickedKinds();
+        const list = pickedBlocks();
+        const split = list.length > 1;
         const parts = read();
+        const fixed = round2(parts.reduce((n, p) => n + (p.amount > 0 ? p.amount : 0), 0));
+        const blanks = parts.filter((p) => p.amount === null).length;
+        const rest = round2(Math.max(0, st.over - fixed));
+        for (const [kind] of SOURCES) sheet.querySelector(`[data-opt="${kind}"] .cover-more`).hidden = !kinds.includes(kind) || (kind === 'none' && !split);
+        for (const el of sheet.querySelectorAll('.cover-src')) {
+          const { src: key, kind } = el.dataset;
+          el.querySelector('[data-amount]').hidden = !split && !many(kind);
+          field(`amount-${key}`).placeholder = !split ? `All of it, ${fmt(st.over, c)}` : blanks === 1 ? `The rest, ${fmt(rest, c)}` : 'Amount';
+          if (kind === 'savings') el.querySelector('[data-months]').hidden = !field(`repay-${key}`).checked;
+        }
         sheet.querySelector('[data-remind]').hidden = !parts.some((p) => p.kind === 'person' || p.repay);
         err.textContent = '';
-        if (!parts.length || parts.some((p) => p.bad) || parts.filter((p) => p.amount === null).length > 1) { plan.textContent = ''; return; }
+        sumEl.textContent = !split ? '' : blanks > 1 ? `${fmt(rest, c)} left to split. Leave one amount blank and it takes the rest.`
+          : blanks === 1 || rest < 0.01 ? parts.map((p) => `${fmt(p.amount ?? rest, c)} ${p.kind === 'none' ? '' : 'from '}${label(p)}`).join(', ')
+            : `${fmt(rest, c)} left to split.`;
+        if (!parts.length || parts.some((p) => p.bad) || blanks > 1) { plan.textContent = ''; return; }
         const v = store.previewOver(month, parts);
         const name = monthName(v.key);
         plan.textContent = !v.payback ? `${name} keeps its full ${fmt(v.budget, c)} budget.`
-          : `${name}: ${fmt(v.budget, c)} budget, ${fmt(v.payback, c)} back, ${fmt(v.usable, c)} to use. ${v.left > 0 ? `After ${v.bills ? 'bills' : 'that'}, about ${fmt(v.perDay, c)} a day.` : 'Bills already take more than that.'}${v.tight && parts.some((p) => p.months < 3 && (p.kind !== 'none')) ? ' That is tight. Spreading it over more months would help.' : ''}`;
+          : `${name}: ${fmt(v.budget, c)} budget, ${fmt(v.payback, c)} back, ${fmt(v.usable, c)} to use. ${v.left > 0 ? `After ${v.bills ? 'bills' : 'that'}, about ${fmt(v.perDay, c)} a day.` : 'Bills already take more than that.'}${v.tight && parts.some((p) => p.months < 3 && p.kind !== 'none') ? ' That is tight. Spreading it over more months would help.' : ''}`;
       };
       form.addEventListener('input', sync);
       form.addEventListener('change', (ev) => {
-        if (ev.target.name === 'src' && ev.target.dataset.locked !== undefined && !ev.target.checked) {
-          ev.target.checked = true;
-          sync();
-          err.textContent = 'Some of this is already paid back. Remove those payments in Activity first.';
-          return;
-        }
+        const locked = ev.target.name === 'src' && !ev.target.checked && sheet.querySelector(`.cover-src[data-kind="${ev.target.value}"][data-paid]`);
+        if (locked) ev.target.checked = true;
+        sync();
+        if (locked) err.textContent = 'Some of this is already paid back. Remove those payments in Activity first.';
+      });
+      form.addEventListener('click', (ev) => {
+        const pick = ev.target.closest('[data-name-for]');
+        const add = ev.target.closest('[data-add]');
+        const drop = ev.target.closest('[data-drop]');
+        if (pick) field(`name-${pick.dataset.nameFor}`).value = pick.dataset.name;
+        else if (add) {
+          const kind = add.dataset.add;
+          let n = 2;
+          while (sheet.querySelector(`[data-src="${kind}-${n}"]`)) n++;
+          add.previousElementSibling.insertAdjacentHTML('beforeend', block(kind, `${kind}-${n}`, null));
+          field(`name-${kind}-${n}`).focus();
+        } else if (drop) drop.closest('.cover-src').remove();
+        else return;
         sync();
       });
-      sheet.querySelectorAll('[data-name-for]').forEach((b) => b.addEventListener('click', () => { field(`name-${b.dataset.nameFor}`).value = b.dataset.name; sync(); }));
       sync();
       sheet.querySelector('[data-clear]')?.addEventListener('click', () => { store.removeOverPlan(month); closeSheet(); toast('Choice undone'); });
       form.addEventListener('submit', (ev) => {
@@ -1242,7 +1275,7 @@ export function coverSheet(month, preset = null) {
         const blanks = parts.filter((p) => p.amount === null).length;
         if (blanks > 1) return fail('Fill in the amounts. You can leave one blank for the rest.');
         const sum = round2(parts.reduce((n, p) => n + (p.amount || 0), 0));
-        const before = round2((st.plan?.parts || []).reduce((n, p) => n + (p.fixed ? p.amount : 0), 0));
+        const before = round2(saved.reduce((n, p) => n + (p.fixed ? p.amount : 0), 0));
         if (sum > Math.max(st.over, before)) return fail(`That adds up to ${fmt(sum, c)}, more than the ${fmt(st.over, c)} you are over.`);
         if (!blanks && st.over - sum >= 1) return fail(`${fmt(round2(st.over - sum), c)} is still not covered. Leave one amount blank for the rest, or add another source.`);
         store.saveOverPlan(month, parts);
