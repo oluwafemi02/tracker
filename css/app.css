@@ -462,3 +462,31 @@ button.tx-row { width: 100%; border: 0; background: none; text-align: left; font
 .payee-chips .chip-btn { margin-top: 6px; }
 form [data-other], form [data-own] { display: grid; gap: 10px; }
 form [data-other][hidden], form [data-own][hidden] { display: none; }
+
+/* ---------- 1.9: over budget */
+.over-card { background: var(--card); border-radius: var(--radius); padding: 14px 15px 15px; box-shadow: var(--shadow); border-left: 4px solid var(--brick); }
+.over-card .block-title { margin: 0 0 2px; padding: 0; color: var(--brick); }
+.over-card > .muted { margin: 0 0 10px; }
+.over-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.over-opt { display: flex; align-items: center; gap: 8px; min-height: 48px; text-align: left; border: 0; border-radius: var(--radius-sm); background: var(--paper); color: var(--ink); padding: 9px 11px; font-size: 14.5px; font-weight: 600; line-height: 1.25; }
+.over-opt i { font-style: normal; font-size: 17px; }
+.hero-payback { margin: 10px 0 0; font-size: 14px; color: var(--ink-2); }
+.hero-payback .link-btn { padding: 0; font-size: 14px; }
+.over-link { display: block; text-align: left; }
+.debt-row .btn { flex: none; }
+.cover-list { display: grid; gap: 8px; margin: 10px 0; }
+.cover-opt { border: 1.5px solid var(--line); border-radius: 14px; }
+.cover-opt:has(input[name="src"]:checked) { border-color: var(--pine); }
+.cover-pick { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 12px; align-items: center; padding: 12px 14px; position: relative; cursor: pointer; }
+.cover-pick input { position: absolute; opacity: 0; }
+.cover-pick b, .cover-pick small { display: block; }
+.cover-pick small { color: var(--ink-2); font-size: 13.5px; }
+.cover-box { width: 24px; height: 24px; border-radius: 8px; border: 2px solid var(--ink-3); display: grid; place-items: center; }
+.cover-pick input:checked + .cover-box { background: var(--pine); border-color: var(--pine); }
+.cover-pick input:checked + .cover-box::after { content: ''; width: 6px; height: 11px; border: solid var(--card); border-width: 0 2.5px 2.5px 0; transform: translateY(-1px) rotate(45deg); }
+.cover-pick input:focus-visible + .cover-box { outline: 2px solid var(--pine); outline-offset: 2px; }
+.cover-more { padding: 2px 14px 14px; }
+.cover-more[hidden], [data-amount-for][hidden], [data-repay][hidden], [data-remind][hidden] { display: none; }
+.cover-streak { background: var(--marigold-soft); border-radius: 12px; padding: 10px 12px; font-size: 14.5px; margin: 8px 0; }
+.cover-more .field + .field, .cover-more .payee-chips + .field, .cover-more .field + .toggle { margin-top: 12px; }
+.date-row + .muted { margin-top: 10px; }

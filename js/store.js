@@ -6,6 +6,7 @@ import { round2 } from './money.js';
 import { migrateLegacy, hasLegacyData } from './migrate.js';
 import { learn, merchantKey } from './applepay.js';
 import { capturesToItems, isOwnName, sameName, nameKey } from './capture.js';
+import { ledger, isDebt, paidTotal, setAside } from './overbudget.js';
 
 export const STORAGE_KEY = 'ledger.v1';
 
@@ -34,6 +35,7 @@ const DEFAULT_STATE = () => ({
     ownNames: [],
     summarySeen: null,
     limitAlerts: {},
+    overAlert: null,
   },
   categories: SPEND_CATEGORIES.map((c) => ({ ...c, kind: 'spend' })),
   expenses: [],
@@ -45,6 +47,8 @@ const DEFAULT_STATE = () => ({
   limits: {},
   moves: [],
   captureLog: [],
+  overs: [],
+  budgets: {},
   notified: {},
 });
 
@@ -96,6 +100,8 @@ export function importLegacy() {
 export const getState = () => state;
 
 function persist() {
+  // Keep each month's budget, so changing it later does not rewrite how past months ended.
+  if (state.settings.monthlyBudget > 0) state.budgets[monthKey(today())] = state.settings.monthlyBudget;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (err) {
@@ -332,28 +338,200 @@ export function monthSpending(key) {
   return { total, items, tripItems, byCat };
 }
 
+// Bills still to pay in a month. For the current month that includes any that are overdue.
+function billsToCome(key, t = today()) {
+  const { start, end } = monthBounds(key);
+  const isCurrent = t >= start && t < end;
+  if (end <= t) return [];
+  const pending = [];
+  for (const b of state.bills) {
+    if (!b.active || !b.nextDue) continue;
+    for (const d of occurrencesBetween(b.nextDue, b.frequency, isCurrent ? '0000-01-01' : start, end, b.anchorDay, b.endDate)) {
+      pending.push({ bill: b, due: d, amount: baseOf(billAmount(b), b.currency) });
+    }
+  }
+  return pending;
+}
+const sumOf = (pending) => round2(pending.reduce((s, p) => s + p.amount, 0));
+
 export function monthSummary(key = monthKey(today()), t = today()) {
   const { start, end, days } = monthBounds(key);
   const { total, byCat } = monthSpending(key);
-  const budget = state.settings.monthlyBudget || 0;
   const isCurrent = t >= start && t < end;
-  // Bills still to pay this month, including any that are overdue.
-  const pending = [];
-  if (isCurrent) {
-    for (const b of state.bills) {
-      if (!b.active || !b.nextDue) continue;
-      for (const d of occurrencesBetween(b.nextDue, b.frequency, '0000-01-01', end, b.anchorDay, b.endDate)) {
-        pending.push({ bill: b, due: d, amount: baseOf(billAmount(b), b.currency) });
-      }
-    }
-  }
-  const committed = round2(pending.reduce((s, p) => s + p.amount, 0));
+  const pending = isCurrent ? billsToCome(key, t) : [];
+  const committed = sumOf(pending);
   const daysLeft = isCurrent ? days - parseISO(t).getDate() + 1 : 0;
+  // What is left of the budget after giving back what earlier months went over by.
+  const fullBudget = budgetFor(key, t);
+  const led = overLedger(t);
+  const budget = fullBudget ? led.usable(key) : 0;
   const left = round2(budget - total - committed);
   return {
-    key, start, end, days, budget, spent: total, committed, pending, left, daysLeft, byCat, isCurrent,
+    key, start, end, days, budget, fullBudget, payback: fullBudget ? led.linesFor(key) : [], spent: total, committed, pending, left, daysLeft, byCat, isCurrent,
     perDay: daysLeft > 0 ? round2(Math.max(left, 0) / daysLeft) : 0,
   };
+}
+
+// ---------- going over budget (see overbudget.js)
+
+export function budgetFor(key, t = today()) {
+  const cur = state.settings.monthlyBudget || 0;
+  return key < monthKey(t) ? state.budgets?.[key] ?? cur : cur;
+}
+
+function overLedger(t = today(), plans = state.overs || []) {
+  const now = monthKey(t);
+  return ledger(plans, {
+    now,
+    budgetFor: (key) => budgetFor(key, t),
+    spentIn: (key) => round2(monthSpending(key).total + (key === now ? sumOf(billsToCome(key, t)) : 0)),
+  });
+}
+
+// The month's budget after paybacks.
+export const usableBudget = (key, t = today()) => (budgetFor(key, t) ? overLedger(t).usable(key) : 0);
+
+// How far over a month is and how that is covered. Small change (under 1) is ignored.
+// `known` is false for months before the app kept each month's budget.
+export function overStatus(key = monthKey(today()), t = today()) {
+  const led = overLedger(t);
+  const plan = led.plans.find((p) => p.month === key) || null;
+  const over = plan ? plan.over : led.over(key);
+  const uncovered = plan ? plan.uncovered : over;
+  return { month: key, over, plan, uncovered, isOver: over >= 1, undecided: uncovered >= 1, known: key >= monthKey(t) || state.budgets?.[key] > 0 };
+}
+
+// Months in a row that went over, ending with this one.
+export function overStreak(key, t = today()) {
+  const led = overLedger(t);
+  let n = 0;
+  for (let k = key; n < 12 && led.over(k) >= 1 && (k === monthKey(t) || state.budgets?.[k] > 0); k = shiftMonth(k, -1)) n++;
+  return n;
+}
+
+export function saveOverPlan(month, parts) {
+  update((s) => {
+    const old = s.overs.find((p) => p.month === month);
+    const next = {
+      month, createdAt: old?.createdAt || new Date().toISOString(),
+      parts: parts.map((p) => {
+        const before = old?.parts.find((x) => x.kind === p.kind);
+        return { id: before?.id || uid('o'), kind: p.kind, amount: p.amount ?? null, name: (p.name || '').trim(), accountId: p.accountId || null, repay: !!p.repay, months: Number(p.months) || 1, day: Number(p.day) || 0, paid: before?.paid || [] };
+      }),
+    };
+    s.overs = [...s.overs.filter((p) => p.month !== month), next];
+  });
+}
+
+export function removeOverPlan(month) {
+  update((s) => { s.overs = s.overs.filter((p) => p.month !== month); });
+}
+
+// What the month after looks like with this plan: shown before saving.
+export function previewOver(month, parts, t = today()) {
+  const old = (state.overs || []).find((p) => p.month === month);
+  const plan = { month, parts: parts.map((p) => ({ ...p, paid: old?.parts.find((x) => x.kind === p.kind)?.paid || [] })) };
+  const led = overLedger(t, [...(state.overs || []).filter((p) => p.month !== month), plan]);
+  const now = monthKey(t);
+  const key = shiftMonth(month, 1) > now ? shiftMonth(month, 1) : now;
+  const budget = budgetFor(key, t);
+  const bills = sumOf(billsToCome(key, t));
+  const { days } = monthBounds(key);
+  const daysLeft = key === now ? days - parseISO(t).getDate() + 1 : days;
+  const usable = led.usable(key);
+  const left = round2(usable - bills - (key === now ? monthSpending(key).total : 0));
+  const payback = led.payback(key);
+  const free = round2(left + payback);
+  return { key, budget, payback, usable, bills, left, perDay: left > 0 ? round2(left / daysLeft) : 0, tight: payback > 0 && (left <= 0 || payback > free * 0.35) };
+}
+
+// Money still to be paid back to someone or into savings.
+export function debts(t = today()) {
+  const now = monthKey(t);
+  const out = [];
+  for (const plan of overLedger(t).plans) {
+    const start = shiftMonth(plan.month, 1);
+    for (const part of plan.parts) {
+      if (!isDebt(part)) continue;
+      const paid = paidTotal(part);
+      const owed = round2(part.amount - paid);
+      if (owed < 0.01) continue;
+      const paidNow = round2(part.paid.filter((x) => { const k = x.date.slice(0, 7); return (k < start ? start : k) === now; }).reduce((s, x) => s + x.amount, 0));
+      const due = start <= now ? round2(Math.min(owed, Math.max(0, setAside(part, plan.month, now, now) - paidNow))) : 0;
+      out.push({ month: plan.month, start, part, amount: part.amount, paid, owed, due, label: part.name || 'your savings' });
+    }
+  }
+  return out;
+}
+
+// What is due for a debt in a month (for reminders).
+export const debtDueIn = (d, key, t = today()) => {
+  const paidIn = d.part.paid.filter((x) => { const k = x.date.slice(0, 7); return (k < d.start ? d.start : k) === key; }).reduce((s, x) => s + x.amount, 0);
+  return round2(Math.max(0, setAside(d.part, d.month, key, monthKey(t)) - paidIn));
+};
+
+export const debtForPayee = (name) => (name ? debts().find((d) => d.part.kind === 'person' && sameName(d.part.name, name)) || null : null);
+export const debtForAccount = (id) => (id ? debts().find((d) => d.part.kind === 'savings' && d.part.accountId === id) || null : null);
+
+const rawPart = (s, month, partId) => s.overs.find((p) => p.month === month)?.parts.find((x) => x.id === partId);
+
+// Log money paid back. Never spending: the budget was already lowered for it.
+export function payDebt(month, partId, { amount, date = today(), claimed = false }) {
+  const d = debts().find((x) => x.month === month && x.part.id === partId);
+  if (!d || !(amount > 0)) return null;
+  const pay = { id: uid('r'), amount: round2(Math.min(amount, d.owed)), date, claimed };
+  update((s) => { rawPart(s, month, partId).paid.push(pay); });
+  return pay;
+}
+
+export function deletePayback(month, partId, payId) {
+  update((s) => { const p = rawPart(s, month, partId); if (p) p.paid = p.paid.filter((x) => x.id !== payId); });
+}
+
+// A logged transfer turns out to be paying someone back: it stops being spending.
+// Anything sent on top of what was owed stays as an expense. Returns { pay, undo }.
+export function payDebtWithPayment(expenseId, debt) {
+  const e = state.expenses.find((x) => x.id === expenseId);
+  if (!e || !debt) return null;
+  const copy = { ...e };
+  const sent = e.baseAmount ?? e.amount;
+  const pay = { id: uid('r'), amount: round2(Math.min(sent, debt.owed)), date: e.date, claimed: !e.manual || !!e.claimed };
+  const extra = round2(sent - pay.amount);
+  update((s) => {
+    rawPart(s, debt.month, debt.part.id).paid.push(pay);
+    if (extra >= 0.01) {
+      const x = s.expenses.find((y) => y.id === expenseId);
+      x.amount = round2(x.amount * (extra / sent)); x.baseAmount = extra;
+    } else {
+      s.expenses = s.expenses.filter((x) => x.id !== expenseId);
+      setLogStatus(s, expenseId, 'repaid', pay.id);
+    }
+  });
+  const undo = () => update((s) => {
+    const p = rawPart(s, debt.month, debt.part.id);
+    if (p) p.paid = p.paid.filter((x) => x.id !== pay.id);
+    s.expenses = [...s.expenses.filter((x) => x.id !== copy.id), copy];
+    setLogStatus(s, pay.id, 'logged', copy.id);
+  });
+  return { pay, extra, undo };
+}
+
+export function paybacksInMonth(key) {
+  const out = [];
+  for (const plan of state.overs || []) for (const part of plan.parts) for (const x of part.paid || []) {
+    if (x.date.startsWith(key)) out.push({ ...x, month: plan.month, partId: part.id, label: part.name || 'your savings' });
+  }
+  return out;
+}
+
+// True once per month, when the month first goes over without a plan for it.
+export function newOverAlert(t = today()) {
+  const key = monthKey(t);
+  if (state.settings.overAlert === key) return null;
+  const st = overStatus(key, t);
+  if (!st.isOver || !st.undecided) return null;
+  update((s) => { s.settings.overAlert = key; }, { silent: true });
+  return st;
 }
 
 export function monthlyTotals(n = 6, t = today()) {
@@ -705,7 +883,7 @@ export function updateBillAmount(id, amount, t = today()) {
 export function monthRecap(key) {
   const cur = monthSpending(key);
   const prev = monthSpending(shiftMonth(key, -1));
-  const budget = state.settings.monthlyBudget || 0;
+  const budget = usableBudget(key);
   // The category that changed most against the month before. Rises win over drops,
   // and small categories or changes under 10% are left out.
   let change = null;
@@ -725,6 +903,7 @@ export function monthRecap(key) {
     count: cur.items.length + cur.tripItems.length,
     budget,
     underBy: budget ? round2(budget - cur.total) : null,
+    undecided: overStatus(key).undecided,
     change,
     overLimits: limitStatus(key).filter((l) => l.level === 'over').map((l) => l.category),
   };
@@ -882,6 +1061,17 @@ export function applyCaptures(items, { rate = () => null } = {}) {
     // Keep 120 days of captures to spot the same notification in a later screenshot.
     const since = Date.now() - 120 * 86400e3;
     s.captureLog = res.log.filter((l) => l.at >= since).slice(-600);
+    // Already logged by hand as paying someone back: not spending, not logged twice.
+    for (const e of res.expenses) {
+      if (e.source !== 'transfer') continue;
+      const hit = s.overs.flatMap((p) => p.parts).filter((p) => p.kind === 'person' && sameName(p.name, e.payee))
+        .flatMap((p) => p.paid).find((x) => !x.claimed && x.amount === e.baseAmount && Math.abs(diffDays(x.date, e.date)) <= 1);
+      if (!hit) continue;
+      hit.claimed = true;
+      s.expenses = s.expenses.filter((x) => x.id !== e.id);
+      setLogStatus(s, e.id, 'repaid', hit.id);
+      res.counts.payments--; res.counts.duplicates++;
+    }
   });
   return res.counts;
 }

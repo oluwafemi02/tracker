@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.0 (2026-12-23)
+- Going over budget: Home asks where the extra money is coming from. Next month's budget, savings or a card (to put back or not), someone you pay back, or let it go. Pick one, or split the amount.
+- What has to be given back comes off the next month's budget, or is spread over 2 or 3 months. The sheet shows what next month looks like before you save, and says when it is tight.
+- "To pay back" on Home tracks what you owe a person or your savings, with an optional reminder. Anything not paid back moves to the next month.
+- A transfer to someone you owe can be counted as paying them back, so it is not spending twice.
+- The app now remembers each month's budget, so changing it no longer rewrites how past months ended.
+
 ## 1.8.0 (2026-12-08)
 - Log a transfer by hand when you missed the Back Tap: "Log a transfer" at the top of New expense. To someone else (who, what for, category, account; recent names one tap away) or between your own accounts (not counted as spending).
 - A later screenshot of a transfer or move you already logged by hand is recognised and not counted twice.

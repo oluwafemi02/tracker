@@ -1,14 +1,14 @@
 // Entry point: routing, actions, and lifecycle (open, resume, reminders).
 
 import * as store from './store.js';
-import { bindActions, on, toast, notice, closeAllSheets, $, haptic } from './ui.js';
-import { today, monthKey } from './dates.js';
+import { bindActions, on, toast, notice, closeAllSheets, confirmSheet, $, haptic } from './ui.js';
+import { today, monthKey, monthName, shortDate } from './dates.js';
 import { fmt } from './money.js';
 import { renderHome, renderActivity, setActivityMonth, setActivityFilter, showCategory } from './views-home.js';
 import { renderBills, billDetail, payNow, setBillsView, setAccountMonth } from './views-bills.js';
 import { renderTrips, renderTrip } from './views-trips.js';
 import { renderSettings, mountSettings, backup, csv, reimport, erase, deleteCategory, recoverTrips } from './views-settings.js';
-import { expenseSheet, billSheet, tripSheet, tripExpenseSheet, reviewSheet, accountSheet, assignAccountsSheet, confirmAmountsSheet, closeMonthSheet, limitsSheet, savingsGoalSheet, depositSheet, checkPaymentSheet, moveSheet } from './forms.js';
+import { expenseSheet, billSheet, tripSheet, tripExpenseSheet, reviewSheet, accountSheet, assignAccountsSheet, confirmAmountsSheet, closeMonthSheet, limitsSheet, savingsGoalSheet, depositSheet, checkPaymentSheet, moveSheet, coverSheet, payBackSheet } from './forms.js';
 import * as rem from './reminders.js';
 import * as push from './push.js';
 import { VERSION } from './version.js';
@@ -59,18 +59,26 @@ store.subscribe(() => {
   render({ keepScroll: true });
   rem.refreshBadge();
   push.scheduleSync();
-  checkLimits();
+  if (!checkLimits()) checkOver();
 });
+
+// The month just went over budget: say so once. Home has the options.
+function checkOver() {
+  const st = store.newOverAlert();
+  if (!st) return;
+  notice(`${monthName(st.month)} is ${fmt(st.over, store.getState().settings.currency)} over budget. Choose how to cover it on Home.`, { tone: 'over' });
+  haptic();
+}
 
 // Category limits: say so once when a category reaches 80% and again when it goes over.
 function checkLimits() {
   const alerts = store.newLimitAlerts();
-  if (!alerts.length) return;
+  if (!alerts.length) return false;
   const c = store.getState().settings.currency;
   const over = alerts.filter((a) => a.threshold === 100);
   if (alerts.length > 1) {
     notice(`${alerts.map((a) => store.category(a.category).name).join(' and ')} ${over.length ? 'are near or over' : 'are close to'} their limits this month`, { tone: over.length ? 'over' : 'near' });
-    return;
+    return true;
   }
   const a = alerts[0];
   const name = store.category(a.category).name;
@@ -78,6 +86,7 @@ function checkLimits() {
     ? `${name} is over its limit: ${fmt(a.spent, c)} of ${fmt(a.limit, c)} this month`
     : `${name} is at ${Math.floor(a.pct)}% of its limit: ${fmt(a.spent, c)} of ${fmt(a.limit, c)}, ${fmt(a.left, c)} left`, { tone: a.threshold === 100 ? 'over' : 'near' });
   haptic();
+  return true;
 }
 
 // ---------- actions
@@ -152,6 +161,18 @@ on('review-payments', () => reviewSheet());
 on('confirm-amounts', () => confirmAmountsSheet());
 on('close-month', ({ key }) => closeMonthSheet(key));
 on('limits', () => limitsSheet());
+on('cover-over', ({ key, kind }) => coverSheet(key, kind));
+on('pay-debt', ({ month, id }) => payBackSheet(store.debts().find((d) => d.month === month && d.part.id === id)));
+on('payback', async ({ id, month, part }) => {
+  const p = store.getState().overs.find((o) => o.month === month)?.parts.find((y) => y.id === part);
+  const x = p?.paid.find((y) => y.id === id);
+  if (!x) return;
+  const c = store.getState().settings.currency;
+  if (await confirmSheet({ title: 'Remove this payback?', body: `${fmt(x.amount, c)} to ${p.name || 'your savings'} on ${shortDate(x.date)}. It will show as still owed.`, confirm: 'Remove' })) {
+    store.deletePayback(month, part, id);
+    toast('Payback removed');
+  }
+});
 on('own-name-add', () => {
   const input = document.querySelector('input[name="own-name"]');
   const v = input?.value.trim();

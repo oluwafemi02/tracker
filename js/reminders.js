@@ -9,7 +9,7 @@
 import { addDays, occurrencesBetween, parseISO, today, shortDate, FREQUENCIES, pad } from './dates.js';
 import { fmt } from './money.js';
 import { buildICS } from './ics.js';
-import { getState, attentionCount, billStatus, update, accountPlan, category, billAmount, monthRecap, tripStatus, tripSavings } from './store.js';
+import { getState, attentionCount, billStatus, update, accountPlan, category, billAmount, monthRecap, tripStatus, tripSavings, debts, debtDueIn } from './store.js';
 import { monthKey, shiftMonth, monthName, dayInMonth } from './dates.js';
 
 export const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -64,6 +64,7 @@ export function reminderSchedule(horizonDays = 100) {
   items.push(...transferSchedule());
   items.push(...summarySchedule());
   items.push(...savingsSchedule());
+  items.push(...paybackSchedule());
   return items.filter((i) => new Date(i.fireAt) > new Date(Date.now() - 6 * 3600e3)).sort((a, b) => (a.fireAt < b.fireAt ? -1 : 1));
 }
 
@@ -110,7 +111,7 @@ export function recapText(key) {
   if (r.underBy !== null) parts.push(r.underBy > 0 ? `${fmt(r.underBy, c)} under budget` : r.underBy < 0 ? `${fmt(-r.underBy, c)} over budget` : 'right on budget');
   if (r.change) parts.push(`${category(r.change.category).name} ${r.change.pct > 0 ? 'up' : 'down'} ${Math.abs(r.change.pct)}% on ${monthName(shiftMonth(key, -1))}`);
   if (r.overLimits.length) parts.push(`${r.overLimits.length === 1 ? category(r.overLimits[0]).name + ' went' : `${r.overLimits.length} categories went`} over the limit`);
-  return { title: `${name}: ${fmt(r.total, c)} spent`, body: parts.length ? parts.join(', ') + '.' : 'Tap to see where it went.' };
+  return { title: `${name}: ${fmt(r.total, c)} spent`, body: (parts.length ? parts.join(', ') + '.' : 'Tap to see where it went.') + (r.undecided && r.underBy < 0 ? ' Open Tracker to choose how to cover it.' : '') };
 }
 
 export function summarySchedule(t = today()) {
@@ -152,6 +153,32 @@ export function savingsSchedule(t = today(), months = 4) {
         body: hide ? `${trip.name} starts ${shortDate(trip.startDate)}.` : `${fmt(sv.saved, c)} of ${fmt(sv.target, c)} saved. ${trip.name} starts ${shortDate(trip.startDate)}.`,
         url: `./?trip=${encodeURIComponent(trip.id)}`,
         tag: `save:${trip.id}`,
+      });
+    }
+  }
+  return items;
+}
+
+// "Pay back €90 to Tomas" on the chosen day, until it is all paid back.
+export function paybackSchedule(t = today(), months = 4) {
+  const s = getState();
+  const items = [];
+  for (const d of debts(t)) {
+    const day = Number(d.part.day) || 0;
+    if (!day) continue;
+    let key = d.start > monthKey(t) ? d.start : monthKey(t);
+    for (let i = 0; i < months; i++, key = shiftMonth(key, 1)) {
+      const date = dayInMonth(key, day);
+      const due = debtDueIn(d, key, t);
+      if (date < t || due < 0.01) continue;
+      const hide = s.settings.hideAmountsInPush;
+      items.push({
+        id: `payback:${d.part.id}:${key}`,
+        fireAt: localDateTime(date, s.settings.remindTime).toISOString(),
+        title: hide ? `Time to pay back ${d.label}` : `Pay back ${fmt(due, s.settings.currency)} to ${d.label}`,
+        body: `From ${monthName(d.month)}, when you went over budget. Your budget is already lower for it.`,
+        url: './?tab=home',
+        tag: `payback:${d.part.id}`,
       });
     }
   }

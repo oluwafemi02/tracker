@@ -28,6 +28,7 @@ No build step, no framework, no runtime dependencies (Playwright is a dev depend
 | `js/push.js` | Client for the push worker: reminders sync, Apple Pay inbox fetch, encrypted backup upload/restore |
 | `js/applepay.js` | Parses Wallet Shortcut amounts, remembers shop categories (`merchantRules`), turns inbox items into expenses |
 | `js/capture.js` | Bank notification text from Back Tap screenshots: `parseCapture` (also run by the push worker, which stores only its result), `resolveWhen`, own-name matching, `capturesToItems` (transfers, card payments, own-account moves, duplicates) |
+| `js/overbudget.js` | Pure: over budget plans. `resolveParts`, `setAside`, `ledger` (works out all plans in month order, since paying one month back lowers the next) |
 | `js/backup.js` | Passphrase key derivation (PBKDF2 600k), AES-GCM encrypt/decrypt, restore helpers |
 | `js/ui.js` | Escaping, bottom sheets, toasts, delegated `data-action` clicks |
 | `js/forms.js` | Sheets: expense, bill, pay bill, trip, trip expense, new category |
@@ -48,6 +49,8 @@ No build step, no framework, no runtime dependencies (Playwright is a dev depend
 - `moves[]`: {id, amount, currency, from, to (accountIds or null), fromBank, toBank, date, note, manual?, claimed? {in, out}}: money between the user's own accounts, listed in Activity, never counted.
 - Transfers logged by hand (`transferSheet`, from New expense): `store.addManualTransfer` (expense with `manual: true`) or `store.addMove` (`manual: true`). A later screenshot of the same transfer claims it (`claimed`) instead of adding a second one.
 - `captureLog[]`: {kind, amount, currency, name, bank, at (ms), tol (minutes), status ('logged'|'own'|'incoming'|'dismissed'|'duplicate'), ref}: 120 days of notifications already read, to skip repeats and pair transfers.
+- `overs[]`: {month, parts[{id, kind ('next'|'savings'|'person'|'none'), amount (null = the rest, follows the month), name, accountId, repay, months (1-3), day (reminder, 0 = none), paid[{id, amount, date, claimed}]}]}: how a month that went over is covered. `person`, and `savings` with `repay`, are debts: what is not paid back stays owed and moves to the next month. Paybacks are never expenses.
+- `budgets`: {'YYYY-MM': monthly budget}, kept in `persist()` so changing the budget does not rewrite past months. Use `store.budgetFor(key)` (full) and `store.usableBudget(key)` (after paybacks), not `settings.monthlyBudget`.
 - `limits`: {categoryId: monthly amount in main currency}. `store.limitStatus(key)`, `store.newLimitAlerts()` (called from the subscriber in `app.js`; shown with `ui.notice()`, never replacing a toast)
 - `tripExpenses[]`: {id, tripId, amount, currency, tripAmount (trip currency), baseAmount (main currency), category (t-*), note, date, payer, split, countInMonthly}
 - `categories[]`: {id, name, icon, kind, custom?, aliases?}
@@ -58,7 +61,9 @@ No build step, no framework, no runtime dependencies (Playwright is a dev depend
 Monthly summary: `store.monthRecap(key)` and `reminders.summarySchedule()` push one `solo` item for the 1st (the worker never batches solo items). Home shows it for days 1 to 7 until opened (`summarySeen`). Trip savings reminders: `reminders.savingsSchedule()`, Home card from `store.savingsDue()`. Price change: `store.priceChange(billId, amount)` after paying a fixed bill a different amount (pay sheet, or editing the latest payment), then `priceChangeSheet`. Deep links also take `?month=YYYY-MM` (with `tab=activity`) and `?trip=<id>`.
 
 Month "spent" = expenses in the month + trip expenses with `countInMonthly`.
-"Left to spend" = budget - spent - bill occurrences still due this month (including overdue).
+Over budget: `store.overStatus(key)`, `saveOverPlan`, `previewOver`, `debts()`, `payDebt`, `payDebtWithPayment` (a transfer that pays someone back stops being spending). Home `overBlock()` and `debtsBlock()`, sheets `coverSheet` and `payBackSheet`, pushes `reminders.paybackSchedule()`. Nothing carries over unless the user chooses it.
+
+"Left to spend" = budget (after paybacks) - spent - bill occurrences still due this month (including overdue).
 
 ## Rules
 

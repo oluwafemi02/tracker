@@ -79,7 +79,8 @@ function heroBlock(sum) {
       <div><dt>Spent</dt><dd>${fmt(sum.spent, c, { compact: true })}</dd></div>
       <div><dt>Bills to come</dt><dd>${fmt(sum.committed, c, { compact: true })}</dd></div>
       <div><dt>Budget</dt><dd>${fmt(sum.budget, c, { compact: true })}</dd></div>
-    </dl>`;
+    </dl>
+    ${sum.payback.length ? `<p class="hero-payback">${fmt(sum.fullBudget, c)} budget, ${sum.payback.map((l) => `<button class="link-btn" data-action="cover-over" data-key="${l.month}">${fmt(l.amount, c)} back to ${monthName(l.month)}</button>`).join(', ')}</p>` : ''}`;
 }
 
 function expenseRow(e) {
@@ -96,6 +97,51 @@ function expenseRow(e) {
     <span class="tx-main"><span class="tx-title">${esc(e.note && !isTrip ? e.note : cat.name)}</span><span class="tx-sub">${esc(e.note && !isTrip ? catLine : sub)}${e.billId ? ' <span class="tag">Bill</span>' : ''}${e.needsReview ? ' <span class="tag tag-check">Check</span>' : ''}${e.amountEstimated ? ' <span class="tag tag-check">Estimate</span>' : ''}</span></span>
     <span class="tx-amt">${fmt(main, cur())}${e.currency !== cur() ? `<small>${fmt(e.amount, e.currency)}</small>` : ''}</span>
   </li>`;
+}
+
+// "€100 from January, €80 from Tomas"
+function coverText(plan) {
+  const c = cur();
+  const from = { next: monthName(shiftMonth(plan.month, 1)), savings: 'savings', person: 'someone', none: '' };
+  return plan.parts.filter((p) => p.amount > 0).map((p) => {
+    if (p.kind === 'none') return `${fmt(p.amount, c)} let go`;
+    if (p.kind === 'next' && p.months > 1) return `${fmt(p.amount, c)} from the next ${p.months} months`;
+    return `${fmt(p.amount, c)} from ${p.name || from[p.kind]}`;
+  }).join(', ');
+}
+
+// Over budget: ask where the money comes from, this month or the one that just ended.
+function overBlock() {
+  const c = cur();
+  const t = today();
+  const now = monthKey(t);
+  return [shiftMonth(now, -1), now].map((key) => {
+    const st = store.overStatus(key, t);
+    if (!st.isOver || !st.known) return '';
+    const name = monthName(key);
+    if (!st.undecided) {
+      if (key !== now) return '';
+      return `<button class="nudge nudge-calm over-done" data-action="cover-over" data-key="${key}"><b>${fmt(st.over, c)} over, covered.</b> ${esc(coverText(st.plan))}. Tap to change.</button>`;
+    }
+    const opts = [['next', '📅', `${monthName(shiftMonth(key, 1))}’s budget`], ['savings', '🏦', 'Savings or a card'], ['person', '🤝', 'Someone I pay back'], ['none', '👋', 'Let it go']];
+    return `<section class="block over-card">
+      <h2 class="block-title">${st.plan ? `${fmt(st.uncovered, c)} more to cover in ${name}` : key === now ? `${fmt(st.over, c)} over budget` : `${name} ended ${fmt(st.over, c)} over`}</h2>
+      <p class="muted small">Where ${key === now ? 'is' : 'did'} the extra money ${key === now ? 'coming' : 'come'} from?</p>
+      <div class="over-opts">${opts.map(([k, i, l]) => `<button class="over-opt" data-action="cover-over" data-key="${key}" data-kind="${k}"><i aria-hidden="true">${i}</i>${l}</button>`).join('')}</div>
+    </section>`;
+  }).join('');
+}
+
+// Money to pay back this month, to a person or into savings.
+function debtsBlock() {
+  const c = cur();
+  const due = store.debts().filter((d) => d.due > 0);
+  if (!due.length) return '';
+  return `<section class="block debts-block"><h2 class="block-title">To pay back</h2><ul class="list">${due.map((d) => `<li class="tx-row debt-row">
+      <span class="tx-icon" aria-hidden="true">${d.part.kind === 'person' ? '🤝' : '🏦'}</span>
+      <span class="tx-main"><span class="tx-title">${esc(d.label[0].toUpperCase() + d.label.slice(1))}</span><span class="tx-sub">${fmt(d.due, c)} this month${d.owed > d.due ? `, ${fmt(d.owed, c)} in total` : ''}</span></span>
+      <button class="btn btn-quiet btn-sm" data-action="pay-debt" data-month="${d.month}" data-id="${d.part.id}">Pay back</button>
+    </li>`).join('')}</ul></section>`;
 }
 
 function transferNudges() {
@@ -209,7 +255,9 @@ export function renderHome() {
       ${heroBlock(sum)}
       ${runway(sum)}
     </section>
+    ${overBlock()}
     ${checkBlock()}
+    ${debtsBlock()}
     ${store.reviewCount() ? `<button class="nudge review-nudge" data-action="review-payments"><b>${store.reviewCount()} Apple Pay payment${store.reviewCount() === 1 ? '' : 's'} to check.</b> Pick a category once per shop.</button>` : ''}
     ${store.estimatedPayments().length ? `<button class="nudge" data-action="confirm-amounts"><b>${store.estimatedPayments().length === 1 ? `${esc(store.estimatedPayments()[0].note)} was logged at the usual amount.` : `${store.estimatedPayments().length} bills were logged at their usual amount.`}</b> Enter what was actually charged.</button>` : ''}
     ${recapNudge()}
@@ -297,6 +345,8 @@ export function renderActivity() {
     const moves = store.movesInMonth(key).map((m) => ({ ...m, isMove: true }))
       .filter((m) => !q || 'moved between accounts'.includes(q) || [m.note, m.fromBank, m.toBank, store.account(m.from)?.name, store.account(m.to)?.name].some((x) => (x || '').toLowerCase().includes(q)) || String(m.amount).includes(q));
     items.push(...moves);
+    items.push(...store.paybacksInMonth(key).map((x) => ({ ...x, isPayback: true, createdAt: '' }))
+      .filter((x) => !q || 'paid back'.includes(q) || x.label.toLowerCase().includes(q) || String(x.amount).includes(q)));
   }
   items.sort((a, b) => (a.date === b.date ? (a.createdAt < b.createdAt ? 1 : -1) : a.date < b.date ? 1 : -1));
   const groups = [];
@@ -304,7 +354,8 @@ export function renderActivity() {
     const last = groups[groups.length - 1];
     if (last && last.date === e.date) last.items.push(e); else groups.push({ date: e.date, items: [e] });
   }
-  const budget = S().settings.monthlyBudget;
+  const budget = store.usableBudget(key, t);
+  const over = store.overStatus(key, t);
   const isLatest = key >= monthKey(t);
   return `<header class="top">
       <div class="month-nav">
@@ -316,13 +367,14 @@ export function renderActivity() {
     <section class="hero hero-flat">
       <div class="hero-figure"><p class="hero-amount">${fmt(sum.total, c)}</p>
       <p class="hero-caption">${budget ? `${sum.total > budget ? 'over' : 'of'} your ${fmt(budget, c, { compact: true })} budget` : 'spent this month'}</p>
-      <button class="link-btn close-month" data-action="close-month" data-key="${key}">${store.unloggedEntry(key) ? 'Change unlogged spending' : 'Spent more than this? Close the month'}</button></div>
+      <button class="link-btn close-month" data-action="close-month" data-key="${key}">${store.unloggedEntry(key) ? 'Change unlogged spending' : 'Spent more than this? Close the month'}</button>
+      ${over.isOver && over.known ? `<button class="link-btn over-link" data-action="cover-over" data-key="${key}">${over.undecided ? `${fmt(over.uncovered, c)} over. Decide how to cover it` : `${fmt(over.over, c)} over: ${esc(coverText(over.plan))}`}</button>` : ''}</div>
       ${trend(key)}
     </section>
     ${bars(sum, key)}
     <div class="search"><input type="search" placeholder="Search notes, categories, amounts" value="${esc(activitySearch)}" data-input="activity-search" aria-label="Search"></div>
     ${activityCat ? `<p class="filter-pill">Showing ${esc(store.category(activityCat).name)} <button class="link-btn" data-action="filter-cat" data-cat="${activityCat}">Show all</button></p>` : ''}
-    ${groups.length ? groups.map((g) => `<section class="day-group"><h3 class="day-head"><span>${dayHeading(g.date)}</span><span>${fmt(g.items.filter((e) => !e.isMove).reduce((s, e) => s + (e.baseAmount ?? e.amount), 0), c)}</span></h3><ul class="list">${g.items.map((e) => (e.isMove ? moveRow(e) : expenseRow(e))).join('')}</ul></section>`).join('')
+    ${groups.length ? groups.map((g) => `<section class="day-group"><h3 class="day-head"><span>${dayHeading(g.date)}</span><span>${fmt(g.items.filter((e) => !e.isMove && !e.isPayback).reduce((s, e) => s + (e.baseAmount ?? e.amount), 0), c)}</span></h3><ul class="list">${g.items.map((e) => (e.isPayback ? paybackRow(e) : e.isMove ? moveRow(e) : expenseRow(e))).join('')}</ul></section>`).join('')
       : emptyState(q || activityCat ? 'Nothing matches' : 'Nothing logged this month', q || activityCat ? 'Try a different search or clear the filter.' : 'Tap + to add an expense.')}`;
 }
 
@@ -335,6 +387,15 @@ function moveRow(m) {
     <span class="tx-icon" aria-hidden="true">⇄</span>
     <span class="tx-main"><span class="tx-title">${esc(title)}</span><span class="tx-sub">${esc(m.note || 'Between your accounts, not counted')}</span></span>
     <span class="tx-amt">${fmt(m.amount, m.currency)}</span>
+  </li>`;
+}
+
+// Money paid back to someone or into savings: listed, never counted as spending.
+function paybackRow(x) {
+  return `<li class="tx-row tx-move" data-action="payback" data-id="${x.id}" data-month="${x.month}" data-part="${x.partId}">
+    <span class="tx-icon" aria-hidden="true">↩</span>
+    <span class="tx-main"><span class="tx-title">Paid back to ${esc(x.label)}</span><span class="tx-sub">For ${monthName(x.month)}, not counted</span></span>
+    <span class="tx-amt">${fmt(x.amount, cur())}</span>
   </li>`;
 }
 

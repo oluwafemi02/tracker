@@ -1,7 +1,7 @@
 // Bottom-sheet forms for expenses, bills, trips and trip expenses.
 
 import { esc, openSheet, closeSheet, toast, parseAmount, confirmSheet, haptic } from './ui.js';
-import { today, addDays, FREQUENCIES, shortDate, nthOccurrence, countOccurrences, describeSchedule, monthName, monthKey, ord } from './dates.js';
+import { today, addDays, FREQUENCIES, shortDate, nthOccurrence, countOccurrences, describeSchedule, monthName, monthKey, shiftMonth, ord } from './dates.js';
 import { fmt, CURRENCY_CODES, fetchRate, lastRate, rememberRate, round2, rateText } from './money.js';
 import { TRIP_CATEGORIES, slug } from './categories.js';
 import * as store from './store.js';
@@ -692,7 +692,7 @@ export function closeMonthSheet(key) {
   const existing = store.unloggedEntry(key);
   const total = store.monthSpending(key).total;
   const logged = round2(total - (existing ? (existing.baseAmount ?? existing.amount) : 0));
-  const budget = s.settings.monthlyBudget || 0;
+  const budget = store.usableBudget(key);
   const c = s.settings.currency;
   const name = monthName(key);
   openSheet(`<form class="sheet-body" novalidate>
@@ -919,10 +919,12 @@ export function checkPaymentSheet(e) {
   const rest = cats.filter((c) => !top.includes(c));
   const bill = store.billForPayment(e);
   const purposes = e.payee ? store.purposesFor(e.payee) : [];
+  const debt = e.payee ? store.debtForPayee(e.payee) : null;
   openSheet(`<form class="sheet-body" novalidate>
       <header class="sheet-head"><h2 class="sheet-title">${isCard ? `Card payment at ${esc(label)}` : `Transfer to ${esc(label)}`}</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></header>
       <p class="muted small check-from">${e.bank ? `From your ${esc(e.bank)} notification` : 'From a bank notification'}, ${shortDate(e.date)}</p>
       ${bill ? `<div class="match-bill"><p>Is this <b>${esc(bill.name)}</b>? It is due ${shortDate(bill.nextDue)}, ${fmt(store.billAmount(bill), bill.currency)}.</p><button type="button" class="btn btn-quiet btn-sm" data-paybill>Mark ${esc(bill.name)} as paid</button></div>` : ''}
+      ${debt ? `<div class="match-bill"><p>Is this paying back <b>${esc(debt.label)}</b>? You still owe ${fmt(debt.owed, s.settings.currency)} from ${monthName(debt.month)}.</p><button type="button" class="btn btn-quiet btn-sm" data-paydebt>Count it as paying back</button></div>` : ''}
       <div class="amount-field">
         <input name="amount" type="text" inputmode="decimal" value="${e.amount}" aria-label="Amount">
         <span class="cur-fixed">${e.currency}</span>
@@ -958,6 +960,7 @@ export function checkPaymentSheet(e) {
         closeSheet();
         toast(`Saved as money moved between your accounts. ${tidy(label)} is remembered as you.`);
       });
+      sheet.querySelector('[data-paydebt]')?.addEventListener('click', () => { closeSheet(); countAsPayback(e.id, debt); });
       sheet.querySelector('[data-paybill]')?.addEventListener('click', () => {
         const change = store.priceChange(bill.id, e.amount);
         store.payBillWithPayment(e.id, bill.id, { purpose: purpose() });
@@ -991,6 +994,7 @@ const tidy = (n) => (n === n.toUpperCase() ? n.toLowerCase().replace(/(^|\s)(\p{
 export function moveSheet(m) {
   if (!m) return;
   const s = S();
+  const debt = m.repaid || m.currency !== s.settings.currency ? null : store.debtForAccount(m.to);
   const acctChips = (name, value, bank) => `<div class="chip-row">${chip(name, '', bank ? esc(bank) : 'Not set', !value)}${s.accounts.map((a) => chip(name, a.id, esc(a.name), a.id === value)).join('')}</div>`;
   openSheet(`<form class="sheet-body" novalidate>
       <header class="sheet-head"><h2 class="sheet-title">Moved between accounts</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></header>
@@ -998,6 +1002,7 @@ export function moveSheet(m) {
       <p class="muted small">${shortDate(m.date)}. Not counted as spending.</p>
       ${s.accounts.length ? `<div class="field-label">From</div>${acctChips('from', m.from, m.fromBank)}<div class="field-label">To</div>${acctChips('to', m.to, m.toBank)}` : ''}
       <input name="note" class="input" placeholder="Note (optional)" value="${esc(m.note || '')}" maxlength="120">
+      ${debt ? `<div class="match-bill"><p>Is this paying back <b>${esc(debt.label)}</b>? You still owe ${fmt(debt.owed, s.settings.currency)} from ${monthName(debt.month)}.</p><button type="button" class="btn btn-quiet btn-sm" data-paydebt>Count it as paying back</button></div>` : ''}
       <button type="button" class="link-btn" data-spend>This was spending, not my own account</button>
       <div class="sheet-foot">
         <button type="button" class="btn btn-quiet danger-text" data-delete>Delete</button>
@@ -1010,6 +1015,12 @@ export function moveSheet(m) {
         store.deleteMove(m.id);
         closeSheet();
         toast('Removed', { action: 'Undo', onAction: () => store.update((st) => { st.moves.push(m); }) });
+      });
+      sheet.querySelector('[data-paydebt]')?.addEventListener('click', () => {
+        const pay = store.payDebt(debt.month, debt.part.id, { amount: m.amount, date: m.date });
+        store.saveMove({ id: m.id, repaid: true });
+        closeSheet();
+        toast(`${fmt(pay.amount, s.settings.currency)} paid back to ${debt.label}`);
       });
       sheet.querySelector('[data-spend]').addEventListener('click', () => {
         // Turn it into a transfer to check, and stop treating that name as yours.
@@ -1110,10 +1121,197 @@ export function transferSheet({ amount = '' } = {}) {
         if (!payee) { err.textContent = 'Enter who you sent it to.'; form.payee.focus(); return; }
         const category = pick('category');
         if (!category) { err.textContent = 'Pick a category.'; return; }
-        store.addManualTransfer({ amount: value, currency: c, payee, purpose: form.purpose.value, category, accountId: pick('accountId'), date });
+        const debt = store.debtForPayee(payee);
+        const e = store.addManualTransfer({ amount: value, currency: c, payee, purpose: form.purpose.value, category, accountId: pick('accountId'), date });
         haptic(); closeSheet();
         toast(`Logged ${fmt(value, c)} to ${payee}`);
+        if (debt) setTimeout(() => askPayback(e.id, debt), 280);
       });
+    },
+  });
+}
+
+// ---------- going over budget: where the money came from
+
+const SOURCES = [
+  ['next', 'Next month’s budget', (m) => `${monthName(m)} starts lower by this much`],
+  ['savings', 'Savings or a card', () => 'Put it back later, or not'],
+  ['person', 'Someone I pay back', () => 'A person who lent or covered it'],
+  ['none', 'Let it go', () => 'Stays on record. Nothing carries forward'],
+];
+
+const monthsWord = (n) => `${n} month${n === 1 ? '' : 's'}`;
+
+export function coverSheet(month, preset = null) {
+  const s = S();
+  const c = s.settings.currency;
+  const st = store.overStatus(month);
+  const parts = st.plan?.parts || [];
+  const get = (kind) => parts.find((p) => p.kind === kind);
+  const on = (kind) => !!get(kind) || (preset === kind);
+  const paid = (kind) => (get(kind)?.paid || []).length > 0;
+  const nextMonth = shiftMonth(month, 1);
+  const current = month === monthKey(today());
+  const streak = store.overStreak(month);
+  const months = (kind) => `<div class="field-label">${kind === 'next' ? 'Take it over' : 'Pay it back over'}</div>
+    <div class="chip-row">${[1, 2, 3].map((n) => chip(`months-${kind}`, n, monthsWord(n), (get(kind)?.months || 1) === n)).join('')}</div>`;
+  const amount = (kind) => `<label class="field" data-amount-for="${kind}"><span>Amount</span><input class="input" name="amount-${kind}" type="text" inputmode="decimal" value="${get(kind)?.fixed ? get(kind).amount : ''}" aria-label="Amount from ${esc(SOURCES.find((x) => x[0] === kind)[1])}"></label>`;
+  const names = (kind) => (kind === 'savings' ? s.accounts.map((a) => a.name) : store.recentPayees().slice(0, 4));
+  const nameField = (kind, label, ph) => `<label class="field"><span>${label}</span><input class="input" name="name-${kind}" maxlength="60" value="${esc(get(kind)?.name || '')}" placeholder="${ph}" autocomplete="off"></label>
+    ${names(kind).length ? `<div class="chip-row payee-chips">${names(kind).map((n) => `<button type="button" class="chip-btn" data-name-for="${kind}" data-name="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : ''}`;
+  const more = {
+    next: amount('next') + months('next'),
+    savings: `${nameField('savings', 'Which one?', 'e.g. Emergency fund')}${amount('savings')}
+      <label class="toggle"><input type="checkbox" name="repay" ${get('savings') ? (get('savings').repay ? 'checked' : '') : 'checked'}><span class="toggle-ui"></span><span class="toggle-text"><b>I need to put it back</b><small>Comes off the next budgets until it is refilled</small></span></label>
+      <div data-repay>${months('savings')}</div>`,
+    person: `${nameField('person', 'Who?', 'Name')}${amount('person')}${months('person')}`,
+    none: amount('none'),
+  };
+  const day = parts.find((p) => p.kind === 'person' || p.repay)?.day ?? 1;
+  openSheet(`<form class="sheet-body" novalidate>
+      <header class="sheet-head"><h2 class="sheet-title">${st.over > 0 ? `${fmt(st.over, c)} over in ${monthName(month)}` : `${monthName(month)} is back within budget`}</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></header>
+      <p class="muted small">${current ? 'Counts the bills still to come, and follows the month until it ends. ' : ''}Where did the extra money come from? Pick one, or more to split it.</p>
+      ${streak >= 3 ? `<p class="cover-streak">You have gone over ${streak} months in a row. The budget itself may be too low.</p>` : ''}
+      <div class="cover-list">${SOURCES.map(([kind, title, sub]) => `<div class="cover-opt">
+        <label class="cover-pick"><input type="checkbox" name="src" value="${kind}" ${on(kind) ? 'checked' : ''} ${paid(kind) ? 'data-locked' : ''}><span class="cover-box" aria-hidden="true"></span><span><b>${title}</b><small>${sub(nextMonth)}</small></span></label>
+        <div class="cover-more" data-more="${kind}" hidden>${more[kind]}</div>
+      </div>`).join('')}</div>
+      <label class="field" data-remind hidden><span>Remind me to pay it back</span><select name="day" class="input"><option value="0" ${day === 0 ? 'selected' : ''}>No reminder</option>${Array.from({ length: 28 }, (_, i) => i + 1).map((d) => `<option value="${d}" ${day === d ? 'selected' : ''}>On the ${ord(d)} of the month</option>`).join('')}</select></label>
+      <p class="schedule-summary" data-plan aria-live="polite"></p>
+      <p class="form-error" role="alert"></p>
+      <div class="sheet-foot">
+        ${st.plan && !parts.some((p) => p.paid.length) ? '<button type="button" class="btn btn-quiet danger-text" data-clear>Undo choice</button>' : ''}
+        <button class="btn btn-primary btn-wide">Save</button>
+      </div>
+    </form>`, {
+    tall: true,
+    onMount(sheet) {
+      const form = sheet.querySelector('form');
+      const err = sheet.querySelector('.form-error');
+      const plan = sheet.querySelector('[data-plan]');
+      const picked = () => [...form.querySelectorAll('input[name="src"]:checked')].map((i) => i.value);
+      const field = (n) => form.querySelector(`[name="${n}"]`);
+      const read = () => picked().map((kind) => {
+        const raw = picked().length > 1 || kind === 'savings' || kind === 'person' ? field(`amount-${kind}`).value.trim() : '';
+        const name = field(`name-${kind}`)?.value.trim() || '';
+        const repay = kind === 'savings' && field('repay').checked;
+        return {
+          kind, amount: raw ? parseAmount(raw) : null, bad: !!raw && !(parseAmount(raw) > 0), name, repay,
+          accountId: kind === 'savings' ? s.accounts.find((a) => a.name.toLowerCase() === name.toLowerCase())?.id || null : null,
+          months: Number(form.querySelector(`input[name="months-${kind}"]:checked`)?.value) || 1,
+          day: kind === 'person' || repay ? Number(form.day.value) : 0,
+        };
+      });
+      const sync = () => {
+        const src = picked();
+        for (const [kind] of SOURCES) {
+          sheet.querySelector(`[data-more="${kind}"]`).hidden = !src.includes(kind) || (kind === 'none' && src.length < 2);
+          sheet.querySelector(`[data-amount-for="${kind}"]`).hidden = src.length < 2 && (kind === 'next' || kind === 'none');
+          field(`amount-${kind}`).placeholder = src.length > 1 ? 'The rest' : `All of it, ${fmt(st.over, c)}`;
+        }
+        sheet.querySelector('[data-repay]').hidden = !field('repay').checked;
+        const parts = read();
+        sheet.querySelector('[data-remind]').hidden = !parts.some((p) => p.kind === 'person' || p.repay);
+        err.textContent = '';
+        if (!parts.length || parts.some((p) => p.bad) || parts.filter((p) => p.amount === null).length > 1) { plan.textContent = ''; return; }
+        const v = store.previewOver(month, parts);
+        const name = monthName(v.key);
+        plan.textContent = !v.payback ? `${name} keeps its full ${fmt(v.budget, c)} budget.`
+          : `${name}: ${fmt(v.budget, c)} budget, ${fmt(v.payback, c)} back, ${fmt(v.usable, c)} to use. ${v.left > 0 ? `After ${v.bills ? 'bills' : 'that'}, about ${fmt(v.perDay, c)} a day.` : 'Bills already take more than that.'}${v.tight && parts.some((p) => p.months < 3 && (p.kind !== 'none')) ? ' That is tight. Spreading it over more months would help.' : ''}`;
+      };
+      form.addEventListener('input', sync);
+      form.addEventListener('change', (ev) => {
+        if (ev.target.name === 'src' && ev.target.dataset.locked !== undefined && !ev.target.checked) {
+          ev.target.checked = true;
+          sync();
+          err.textContent = 'Some of this is already paid back. Remove those payments in Activity first.';
+          return;
+        }
+        sync();
+      });
+      sheet.querySelectorAll('[data-name-for]').forEach((b) => b.addEventListener('click', () => { field(`name-${b.dataset.nameFor}`).value = b.dataset.name; sync(); }));
+      sync();
+      sheet.querySelector('[data-clear]')?.addEventListener('click', () => { store.removeOverPlan(month); closeSheet(); toast('Choice undone'); });
+      form.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        const parts = read();
+        const fail = (msg) => { err.textContent = msg; err.scrollIntoView({ block: 'nearest' }); };
+        if (!parts.length) return fail('Pick where the money came from.');
+        if (parts.some((p) => p.bad)) return fail('Enter an amount above zero, or leave it blank for the rest.');
+        if (parts.some((p) => p.kind === 'person' && !p.name)) return fail('Enter who you are paying back.');
+        const blanks = parts.filter((p) => p.amount === null).length;
+        if (blanks > 1) return fail('Fill in the amounts. You can leave one blank for the rest.');
+        const sum = round2(parts.reduce((n, p) => n + (p.amount || 0), 0));
+        const before = round2((st.plan?.parts || []).reduce((n, p) => n + (p.fixed ? p.amount : 0), 0));
+        if (sum > Math.max(st.over, before)) return fail(`That adds up to ${fmt(sum, c)}, more than the ${fmt(st.over, c)} you are over.`);
+        if (!blanks && st.over - sum >= 1) return fail(`${fmt(round2(st.over - sum), c)} is still not covered. Leave one amount blank for the rest, or add another source.`);
+        store.saveOverPlan(month, parts);
+        haptic();
+        closeSheet();
+        toast(parts.length === 1 && parts[0].kind === 'none' ? 'Noted. Nothing carries forward' : 'Saved');
+      });
+    },
+  });
+}
+
+export function payBackSheet(d) {
+  if (!d) return;
+  const c = S().settings.currency;
+  openSheet(`<form class="sheet-body" novalidate>
+      <header class="sheet-head"><h2 class="sheet-title">Pay back ${esc(d.label)}</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></header>
+      <p class="muted small">${fmt(d.owed, c)} left from ${monthName(d.month)}. Not counted as spending, your budget is already lower for it.</p>
+      <div class="amount-field">
+        <input name="amount" type="text" inputmode="decimal" value="${d.due || d.owed}" aria-label="Amount paid back" autofocus>
+        <span class="cur-fixed">${c}</span>
+      </div>
+      ${d.due && d.due < d.owed ? `<div class="chip-row"><button type="button" class="chip-btn" data-all>All of it, ${fmt(d.owed, c)}</button></div>` : ''}
+      ${dateChips('date', today())}
+      <p class="muted small">Only tracked here. Send the money in your bank app.</p>
+      <button type="button" class="link-btn" data-edit>Change how ${monthName(d.month)} is covered</button>
+      <p class="form-error" role="alert"></p>
+      <div class="sheet-foot"><button class="btn btn-primary btn-wide">Mark as paid back</button></div>
+    </form>`, {
+    onMount(sheet) {
+      const form = sheet.querySelector('form');
+      wireDateChips(sheet, 'date');
+      sheet.querySelector('[data-all]')?.addEventListener('click', () => { form.amount.value = d.owed; });
+      sheet.querySelector('[data-edit]').addEventListener('click', () => { closeSheet(); setTimeout(() => coverSheet(d.month), 280); });
+      form.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        const amount = parseAmount(form.amount.value);
+        const err = sheet.querySelector('.form-error');
+        if (!(amount > 0)) { err.textContent = 'Enter an amount above zero.'; return; }
+        if (amount > d.owed) { err.textContent = `You only owe ${fmt(d.owed, c)}.`; return; }
+        const pay = store.payDebt(d.month, d.part.id, { amount, date: form.date.value || today() });
+        haptic();
+        closeSheet();
+        const left = round2(d.owed - pay.amount);
+        toast(left ? `Paid back ${fmt(pay.amount, c)}, ${fmt(left, c)} left` : `${d.label} is fully paid back`, { action: 'Undo', onAction: () => store.deletePayback(d.month, d.part.id, pay.id) });
+      });
+    },
+  });
+}
+
+export function countAsPayback(expenseId, debt) {
+  const c = S().settings.currency;
+  const r = store.payDebtWithPayment(expenseId, debt);
+  if (r) toast(`${fmt(r.pay.amount, c)} paid back to ${debt.label}${r.extra >= 0.01 ? `, ${fmt(r.extra, c)} kept as spending` : ''}`, { action: 'Undo', onAction: r.undo });
+}
+
+// After logging a transfer by hand to someone you owe.
+function askPayback(expenseId, debt) {
+  const c = S().settings.currency;
+  openSheet(`<div class="sheet-body price-change">
+      <header class="sheet-head"><h2 class="sheet-title">Was this paying back ${esc(debt.label)}?</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></header>
+      <p class="muted">You still owe ${fmt(debt.owed, c)} from ${monthName(debt.month)}. Paying it back is not spending, because your budget is already lower for it.</p>
+      <div class="stack">
+        <button class="btn btn-primary btn-wide" data-yes>Count it as paying back</button>
+        <button class="btn btn-quiet btn-wide" data-no>No, it was spending</button>
+      </div>
+    </div>`, {
+    onMount(sheet) {
+      sheet.querySelector('[data-yes]').addEventListener('click', () => { closeSheet(); countAsPayback(expenseId, debt); });
+      sheet.querySelector('[data-no]').addEventListener('click', () => closeSheet());
     },
   });
 }

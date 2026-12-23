@@ -1,5 +1,5 @@
 {
-  "version": "1.8.0",
-  "releaseDate": "2026-12-08",
-  "description": "Log a transfer by hand when the Back Tap was missed; later screenshots of it are not counted twice."
+  "version": "1.9.0",
+  "releaseDate": "2026-12-23",
+  "description": "Going over budget: choose where the extra money came from, and pay it back from the next months."
 }
